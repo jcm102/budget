@@ -4,10 +4,9 @@
 import Link from 'next/link';
 import { useMemo, useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
-import { ArrowLeft, Printer, PiggyBank, Landmark, Truck, Repeat, Star, ChevronsUpDown, View } from 'lucide-react';
+import { ArrowLeft, Printer, PiggyBank, Landmark, Truck, Star, ChevronsUpDown } from 'lucide-react';
 import { GoalTable } from './components/goal-table';
 import { AutoShipTable } from './components/autoship-table';
-import { SubscriptionTable } from './components/subscription-table';
 import { AccountLedgerTable } from './components/account-ledger-table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useAccountDetails } from '@/hooks/use-account-details';
@@ -116,12 +115,11 @@ export default function SavingsPage() {
       </header>
       <main>
         <Tabs defaultValue="sinking-funds" className="w-full">
-          <TabsList className="grid w-full grid-cols-5 bg-secondary/50 mb-6 no-print h-auto">
+          <TabsList className="grid w-full grid-cols-4 bg-secondary/50 mb-6 no-print h-auto">
             <TabsTrigger value="sinking-funds" className="py-2"><PiggyBank className="mr-2 h-4 w-4"/>Sinking Funds</TabsTrigger>
             <TabsTrigger value="ledger" className="py-2"><Landmark className="mr-2 h-4 w-4"/>Account Ledger</TabsTrigger>
             <TabsTrigger value="goals" className="py-2"><Star className="mr-2 h-4 w-4"/>Goal Savings</TabsTrigger>
             <TabsTrigger value="autoship" className="py-2"><Truck className="mr-2 h-4 w-4"/>Auto-Shipments</TabsTrigger>
-            <TabsTrigger value="subscriptions" className="py-2"><Repeat className="mr-2 h-4 w-4"/>Subscriptions</TabsTrigger>
           </TabsList>
           <TabsContent value="sinking-funds">
               <div className="flex justify-between items-start mb-4">
@@ -182,14 +180,6 @@ export default function SavingsPage() {
                 Keep track of items that are on auto-shipment, their next shipment date, and their cost.
               </p>
             <AutoShipTable />
-          </TabsContent>
-
-          <TabsContent value="subscriptions">
-             <h2 className="text-2xl font-bold font-headline text-primary mb-4">Subscriptions</h2>
-              <p className="text-muted-foreground mb-6 max-w-2xl">
-                Manage all your recurring subscriptions and see their true monthly and annual costs.
-              </p>
-            <SubscriptionTable />
           </TabsContent>
 
         </Tabs>

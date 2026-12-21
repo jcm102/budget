@@ -429,12 +429,13 @@ export async function bulkWithdrawSinkingFunds(month: string): Promise<void> {
   await syncSinkingFundsBudget();
 }
 
-export async function addSavingsItem(itemData: any): Promise<void> {
-  await db.collection(SAVINGS_COLLECTION).add({
+export async function addSavingsItem(itemData: any): Promise<string> {
+  const docRef = await db.collection(SAVINGS_COLLECTION).add({
     ...itemData,
     createdAt: new Date().toISOString()
   });
   await syncSinkingFundsBudget(); // updates next month only (current month frozen)
+  return docRef.id;
 }
 
 export async function updateSavingsItem(id: string, data: Partial<SavingsItem>): Promise<void> {

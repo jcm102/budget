@@ -7,6 +7,7 @@ export const internalPages = [
   { name: 'Budget Overview', path: '/budget' },
   { name: 'Work Expenses', path: '/expenses' },
   { name: 'Sinking Funds', path: '/savings' },
+  { name: 'Subscriptions', path: '/subscriptions' },
   { name: 'Reports', path: '/reports' },
   { name: 'Split Calculator', path: '/split' },
   { name: 'Settings', path: '/settings' },
@@ -229,18 +230,36 @@ export interface AutoShipItem {
     budgetCategoryId?: string;
 }
 
-export type SubscriptionBillingFrequency = 'Monthly' | 'Quarterly' | 'Annually';
+export type SubscriptionBillingFrequency =
+  | 'Weekly'
+  | 'Bi-Weekly'
+  | 'Monthly'
+  | 'Quarterly'
+  | 'Semi-Annually'
+  | 'Annually'
+  | 'Bi-Annually';
+
+export type SubscriptionStatus = 'active' | 'trial' | 'paused' | 'cancelled';
 
 export interface SubscriptionItem {
   id: string;
   accountId: string;
   serviceName: string;
+  category?: string;
   billingFrequency: SubscriptionBillingFrequency;
   cost: number;
-  nextRenewalDate: string; // ISO string;
+  currency?: 'CAD' | 'USD';
+  exchangeRateType?: 'current' | '5year' | '10year';
+  nextRenewalDate: string; // Local date string 'yyyy-MM-dd'
   type: 'Subscription'; // To distinguish for dialog
-  budgetCategoryId?: string;
+  status?: SubscriptionStatus;
+  autoRenew?: boolean;
+  budgetCategoryId?: string | null;
   includeInSinkingFund?: boolean;
+  sinkingFundId?: string | null;
+  manageUrl?: string;
+  notes?: string;
+  lastRenewedAt?: string | null;
 }
 
 export interface LinkGroup {
