@@ -47,6 +47,7 @@ import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useMonthlyBudget } from '@/app/monthly-budget/hooks/use-monthly-budget';
+import { isCcPapPaymentMethod } from '@/app/budget/components/pa-payments-cc-table';
 
 type SortConfig = {
     key: keyof BudgetItem;
@@ -285,12 +286,29 @@ export function PaPaymentsTable({ month, onMutation }: { month: string, onMutati
   const nextMonthLabel = format(addMonths(parse(month + '-01', 'yyyy-MM-dd', new Date()), 1), 'MMMM');
 
   const { currentMonthItems, nextMonthItems } = useMemo(() => {
-    const allPaPayments = budgetItems.filter(item => item.type === 'Pre-Authorized Payments');
+    const catById = new Map(budgetCategories.map(c => [c.id, c]));
+    const isLinkedToCcPap = (item: BudgetItem) => {
+      if (!item.budgetCategoryId) return false;
+      let current = catById.get(item.budgetCategoryId);
+      let guard = 0;
+      while (current && guard < 10) {
+        if (current.paymentMethod && current.paymentMethod !== 'none' && current.paymentMethod !== 'undefined') {
+          return isCcPapPaymentMethod(current.paymentMethod);
+        }
+        current = current.parentId ? catById.get(current.parentId) : undefined;
+        guard++;
+      }
+      return false;
+    };
+
+    const allPaPayments = budgetItems.filter(
+      item => item.type === 'Pre-Authorized Payments' && !isLinkedToCcPap(item)
+    );
     return {
       currentMonthItems: allPaPayments.filter(item => !item.isNextMonthView),
       nextMonthItems: allPaPayments.filter(item => item.isNextMonthView),
-    }
-  }, [budgetItems]);
+    };
+  }, [budgetItems, budgetCategories]);
 
   const categoryMap = useMemo(() => {
     return budgetCategories.reduce((map, category) => {
@@ -323,7 +341,7 @@ export function PaPaymentsTable({ month, onMutation }: { month: string, onMutati
       />
       <div className="flex justify-between items-center mb-6 gap-2 no-print">
         <div className="flex items-center gap-2">
-            <h3 className="text-2xl font-bold font-headline text-primary">Pre-Authorized Payments</h3>
+            <h3 className="text-2xl font-bold font-headline text-primary">PA Payments (Chequing)</h3>
             <Popover>
             <PopoverTrigger asChild>
                 <Button variant="ghost" size="icon" className="h-6 w-6 text-muted-foreground hover:text-foreground">

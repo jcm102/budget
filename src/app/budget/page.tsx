@@ -2,12 +2,13 @@
 
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
-import { RefreshCw, Printer, Banknote, Wallet, Clock, ArrowRightLeft, ChevronLeft, ChevronRight, SlidersHorizontal } from 'lucide-react';
+import { RefreshCw, Printer, Banknote, Wallet, Clock, ArrowRightLeft, ChevronLeft, ChevronRight, SlidersHorizontal, CreditCard } from 'lucide-react';
 import { useBudget } from '@/app/budget/hooks/use-budget';
 import { useState, useMemo, useEffect, useCallback } from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { IncomeTable } from '@/app/budget/components/income-table';
 import { PaPaymentsTable } from '@/app/budget/components/pa-payments-table';
+import { PaPaymentsCcTable } from '@/app/budget/components/pa-payments-cc-table';
 import { TransfersTable } from '@/app/budget/components/transfers-table';
 import { Skeleton } from '@/components/ui/skeleton';
 import { DebtPaymentsTable } from '@/app/budget/components/debt-payments-table';
@@ -205,7 +206,7 @@ export default function BudgetPage() {
                             <p className="text-2xl font-semibold">{formatCurrency(totalTransfers)}</p>
                         </div>
                         <div className="p-4 border rounded-lg bg-card">
-                            <h4 className="text-muted-foreground">Remaining PA Payments</h4>
+                            <h4 className="text-muted-foreground">Remaining PA (Chequing)</h4>
                             <p className="text-2xl font-semibold">{formatCurrency(remainingPAPayments)}</p>
                         </div>
                     </>
@@ -284,10 +285,11 @@ export default function BudgetPage() {
              />
 
               <Tabs defaultValue="income" className="w-full">
-                <TabsList className="grid w-full grid-cols-4 bg-secondary/50 mb-6 no-print h-auto">
+                <TabsList className="grid w-full grid-cols-2 sm:grid-cols-5 bg-secondary/50 mb-6 no-print h-auto">
                     <TabsTrigger value="income" className="py-2"><Banknote className="mr-2 h-4 w-4"/>Income</TabsTrigger>
                     <TabsTrigger value="debt" className="py-2"><Wallet className="mr-2 h-4 w-4"/>Debt Payments</TabsTrigger>
-                    <TabsTrigger value="pa" className="py-2"><Clock className="mr-2 h-4 w-4"/>PA Payments</TabsTrigger>
+                    <TabsTrigger value="pa" className="py-2"><Clock className="mr-2 h-4 w-4"/>PA Payments (Chequing)</TabsTrigger>
+                    <TabsTrigger value="pa-cc" className="py-2"><CreditCard className="mr-2 h-4 w-4"/>PA Payments CC</TabsTrigger>
                     <TabsTrigger value="transfers" className="py-2"><ArrowRightLeft className="mr-2 h-4 w-4"/>Transfers</TabsTrigger>
                 </TabsList>
                 
@@ -300,6 +302,9 @@ export default function BudgetPage() {
                 </TabsContent>
                 <TabsContent value="pa">
                     <PaPaymentsTable month={selectedMonthString} onMutation={fetchBudgetItems} />
+                </TabsContent>
+                <TabsContent value="pa-cc">
+                    <PaPaymentsCcTable month={selectedMonthString} onMutation={fetchBudgetItems} />
                 </TabsContent>
                 <TabsContent value="transfers">
                     <h3 className="text-2xl font-bold font-headline text-primary mb-6">Transfers</h3>
