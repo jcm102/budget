@@ -9,6 +9,7 @@ const MILEAGE_RATE_DOC = 'mileage-rates';
 const REPORTS_DOC = 'reports-config';
 const COMMON_ACCOUNTS_DOC = 'common-accounts';
 const CALENDAR_FEED_DOC = 'subscription-calendar-feed';
+const KEY_ACCOUNTS_DOC = 'key-account-balances';
 
 export interface CalendarFeedSettings {
   token: string;
@@ -117,4 +118,18 @@ export async function updateCalendarFeedReminders(
   };
   await db.collection(SETTINGS_COLLECTION).doc(CALENDAR_FEED_DOC).set(updated, { merge: true });
   return updated;
+}
+
+export async function getKeyAccountIds(): Promise<string[] | null> {
+  const doc = await db.collection(SETTINGS_COLLECTION).doc(KEY_ACCOUNTS_DOC).get();
+  if (!doc.exists) return null;
+  const data = doc.data();
+  return Array.isArray(data?.accountIds) ? (data.accountIds as string[]) : null;
+}
+
+export async function updateKeyAccountIds(ids: string[]): Promise<void> {
+  await db.collection(SETTINGS_COLLECTION).doc(KEY_ACCOUNTS_DOC).set(
+    { accountIds: ids, updatedAt: new Date().toISOString() },
+    { merge: true }
+  );
 }

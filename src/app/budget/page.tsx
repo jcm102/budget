@@ -2,10 +2,9 @@
 
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
-import { ArrowLeft, RefreshCw, Printer, Banknote, Wallet, Clock, ArrowRightLeft, ChevronLeft, ChevronRight } from 'lucide-react';
+import { RefreshCw, Printer, Banknote, Wallet, Clock, ArrowRightLeft, ChevronLeft, ChevronRight, SlidersHorizontal } from 'lucide-react';
 import { useBudget } from '@/app/budget/hooks/use-budget';
-import { useState, useMemo } from 'react';
-import { cn } from '@/lib/utils';
+import { useState, useMemo, useEffect, useCallback } from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { IncomeTable } from '@/app/budget/components/income-table';
 import { PaPaymentsTable } from '@/app/budget/components/pa-payments-table';
@@ -13,10 +12,13 @@ import { TransfersTable } from '@/app/budget/components/transfers-table';
 import { Skeleton } from '@/components/ui/skeleton';
 import { DebtPaymentsTable } from '@/app/budget/components/debt-payments-table';
 import { PendingPaymentsModal } from '@/app/budget/components/pending-payments-modal';
+import { CustomizeKeyAccountsDialog } from '@/app/budget/components/customize-key-accounts-dialog';
 import { format, addMonths, subMonths, parse } from 'date-fns';
 import { Input } from '@/components/ui/input';
 import { useAccountDetails } from '@/hooks/use-transferees';
 import { useDebt } from '@/app/debt/hooks/use-debt';
+import { useToast } from '@/hooks/use-toast';
+import * as SettingsService from '@/services/settings-service';
 
 const formatCurrency = (amount: number) => {
     return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amount);
@@ -27,6 +29,30 @@ export default function BudgetPage() {
   const { budgetItems, updateBudgetItem, deleteBudgetItem, toggleBudgetItemCompleted, isLoading, fetchBudgetItems } = useBudget(selectedMonthString);
   const { accounts, isLoading: isLoadingAccounts } = useAccountDetails();
   const { debts, isLoading: isLoadingDebts } = useDebt();
+  const { toast } = useToast();
+
+  const [savedKeyAccountIds, setSavedKeyAccountIds] = useState<string[] | null>(null);
+  const [isLoadingKeyAccounts, setIsLoadingKeyAccounts] = useState(true);
+  const [isCustomizeOpen, setIsCustomizeOpen] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const loadKeyAccounts = async () => {
+      try {
+        setIsLoadingKeyAccounts(true);
+        const ids = await SettingsService.getKeyAccountIds();
+        if (active) setSavedKeyAccountIds(ids);
+      } catch (error) {
+        console.error('Failed to load key account settings:', error);
+      } finally {
+        if (active) setIsLoadingKeyAccounts(false);
+      }
+    };
+    loadKeyAccounts();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const enrichedAccounts = useMemo(() => {
     return accounts.map(acc => {
@@ -38,21 +64,59 @@ export default function BudgetPage() {
     });
   }, [accounts, debts]);
 
-  const libroChequing = enrichedAccounts.find(a => a.name === 'Libro Chequing');
-  const wealthsimpleMastercard = enrichedAccounts.find(a => a.name === 'Wealthsimple Mastercard');
-  const eqBankCard = enrichedAccounts.find(a => a.name === 'EQ Bank Mastercard') || enrichedAccounts.find(a => a.name === 'EQ Card');
+  const defaultKeyAccountIds = useMemo(() => {
+    const libro = enrichedAccounts.find(a => a.name === 'Libro Chequing');
+    const ws = enrichedAccounts.find(a => a.name === 'Wealthsimple Mastercard');
+    const eq = enrichedAccounts.find(a => a.name === 'EQ Bank Mastercard') || enrichedAccounts.find(a => a.name === 'EQ Card');
+    return [libro?.id, ws?.id, eq?.id].filter((id): id is string => Boolean(id));
+  }, [enrichedAccounts]);
 
-  const unrealizedIncome = useMemo(() => {
-    if (!libroChequing) return 0;
+  const activeKeyAccountIds = useMemo(() => {
+    const validIds = new Set(enrichedAccounts.map(a => a.id));
+    if (savedKeyAccountIds !== null) {
+      return savedKeyAccountIds.filter(id => validIds.has(id));
+    }
+    return defaultKeyAccountIds;
+  }, [savedKeyAccountIds, defaultKeyAccountIds, enrichedAccounts]);
+
+  const displayedKeyAccounts = useMemo(() => {
+    const map = new Map(enrichedAccounts.map(acc => [acc.id, acc]));
+    return activeKeyAccountIds
+      .map(id => map.get(id))
+      .filter((acc): acc is (typeof enrichedAccounts)[number] => Boolean(acc));
+  }, [enrichedAccounts, activeKeyAccountIds]);
+
+  const handleSaveKeyAccounts = useCallback(async (nextIds: string[]) => {
+    try {
+      await SettingsService.updateKeyAccountIds(nextIds);
+      setSavedKeyAccountIds(nextIds);
+      toast({
+        title: 'Key accounts updated',
+        description: `Showing ${nextIds.length} ${nextIds.length === 1 ? 'account' : 'accounts'} on Budget Overview.`,
+      });
+    } catch (error) {
+      console.error('Failed to save key accounts:', error);
+      toast({
+        title: 'Error',
+        description: 'Could not save key account selection.',
+        variant: 'destructive',
+      });
+    }
+  }, [toast]);
+
+  const getUnrealizedIncomeForAccount = useCallback((account: (typeof enrichedAccounts)[number]) => {
+    const isLibro = account.name === 'Libro Chequing';
     return budgetItems
-      .filter(item => 
-        item.type === 'Income' && 
-        !item.completed && 
-        (!item.destinationAccountId || item.destinationAccountId === libroChequing.id) &&
-        !item.isNextMonthView
+      .filter(item =>
+        item.type === 'Income' &&
+        !item.completed &&
+        !item.isNextMonthView &&
+        (isLibro
+          ? (!item.destinationAccountId || item.destinationAccountId === account.id)
+          : item.destinationAccountId === account.id)
       )
       .reduce((sum, item) => sum + item.amount, 0);
-  }, [budgetItems, libroChequing]);
+  }, [budgetItems]);
 
   const getBalance = (account: any) => {
     if (!account) return 0;
@@ -149,68 +213,75 @@ export default function BudgetPage() {
             </div>
 
              <div className="mb-8">
-                 <h3 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground mb-3">Key Account Balances</h3>
+                 <div className="flex items-center justify-between mb-3">
+                     <h3 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">Key Account Balances</h3>
+                     <Button
+                         type="button"
+                         variant="ghost"
+                         size="sm"
+                         className="h-7 px-2.5 text-xs text-muted-foreground hover:text-foreground no-print"
+                         onClick={() => setIsCustomizeOpen(true)}
+                     >
+                         <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" />
+                         Customize
+                     </Button>
+                 </div>
                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                     {isLoadingAccounts || isLoadingDebts ? (
+                     {isLoadingAccounts || isLoadingDebts || isLoadingKeyAccounts ? (
                          <>
                              <Skeleton className="h-[92px] w-full" />
                              <Skeleton className="h-[92px] w-full" />
                              <Skeleton className="h-[92px] w-full" />
                          </>
+                     ) : displayedKeyAccounts.length === 0 ? (
+                         <div className="md:col-span-3 p-6 border border-dashed rounded-lg bg-card/50 text-center text-sm text-muted-foreground">
+                             No key accounts selected. Click <strong>Customize</strong> to pick which accounts to display here.
+                         </div>
                      ) : (
-                         <>
-                             {libroChequing ? (
-                                 <Link href={`/accounts/${libroChequing.id}?from=budget`} className="block">
+                         displayedKeyAccounts.map(account => {
+                             const balance = getBalance(account);
+                             const unrealized = getUnrealizedIncomeForAccount(account);
+                             const showActualAndBook =
+                                 account.name === 'Libro Chequing' ||
+                                 (account.type === 'Chequing' && unrealized > 0);
+
+                             return (
+                                 <Link key={account.id} href={`/accounts/${account.id}?from=budget`} className="block">
                                      <div className="p-4 border rounded-lg bg-card hover:bg-accent transition-colors flex flex-col justify-between shadow-sm h-full">
-                                         <h4 className="text-muted-foreground text-sm font-medium">Libro Chequing</h4>
-                                         <div className="grid grid-cols-2 gap-4 mt-2">
-                                              <div>
-                                                  <span className="text-xs text-muted-foreground block">Actual</span>
-                                                  <span className="text-xl font-bold text-primary">{formatCurrency(getBalance(libroChequing))}</span>
-                                              </div>
-                                              <div>
-                                                  <span className="text-xs text-muted-foreground block">Book</span>
-                                                  <span className="text-xl font-bold text-primary">{formatCurrency(getBalance(libroChequing) + unrealizedIncome)}</span>
-                                              </div>
-                                          </div>
+                                         <div className="flex items-center justify-between gap-2">
+                                             <h4 className="text-muted-foreground text-sm font-medium truncate">{account.name}</h4>
+                                             <span className="text-[11px] text-muted-foreground/80 shrink-0">{account.type}</span>
+                                         </div>
+                                         {showActualAndBook ? (
+                                             <div className="grid grid-cols-2 gap-4 mt-2">
+                                                 <div>
+                                                     <span className="text-xs text-muted-foreground block">Actual</span>
+                                                     <span className="text-xl font-bold text-primary">{formatCurrency(balance)}</span>
+                                                 </div>
+                                                 <div>
+                                                     <span className="text-xs text-muted-foreground block">Book</span>
+                                                     <span className="text-xl font-bold text-primary">{formatCurrency(balance + unrealized)}</span>
+                                                 </div>
+                                             </div>
+                                         ) : (
+                                             <p className="text-2xl font-bold mt-2 text-primary">{formatCurrency(balance)}</p>
+                                         )}
                                      </div>
                                  </Link>
-                             ) : (
-                                 <div className="p-4 border rounded-lg bg-card flex flex-col justify-between shadow-sm opacity-50">
-                                     <h4 className="text-muted-foreground text-sm font-medium">Libro Chequing</h4>
-                                     <p className="text-2xl font-bold mt-2 text-primary">{formatCurrency(0)}</p>
-                                 </div>
-                             )}
-                             {wealthsimpleMastercard ? (
-                                 <Link href={`/accounts/${wealthsimpleMastercard.id}?from=budget`} className="block">
-                                     <div className="p-4 border rounded-lg bg-card hover:bg-accent transition-colors flex flex-col justify-between shadow-sm h-full">
-                                         <h4 className="text-muted-foreground text-sm font-medium">Wealthsimple Mastercard</h4>
-                                         <p className="text-2xl font-bold mt-2 text-primary">{formatCurrency(getBalance(wealthsimpleMastercard))}</p>
-                                     </div>
-                                 </Link>
-                             ) : (
-                                 <div className="p-4 border rounded-lg bg-card flex flex-col justify-between shadow-sm opacity-50">
-                                     <h4 className="text-muted-foreground text-sm font-medium">Wealthsimple Mastercard</h4>
-                                     <p className="text-2xl font-bold mt-2 text-primary">{formatCurrency(0)}</p>
-                                 </div>
-                             )}
-                             {eqBankCard ? (
-                                 <Link href={`/accounts/${eqBankCard.id}?from=budget`} className="block">
-                                     <div className="p-4 border rounded-lg bg-card hover:bg-accent transition-colors flex flex-col justify-between shadow-sm h-full">
-                                         <h4 className="text-muted-foreground text-sm font-medium">{eqBankCard.name}</h4>
-                                         <p className="text-2xl font-bold mt-2 text-primary">{formatCurrency(getBalance(eqBankCard))}</p>
-                                     </div>
-                                 </Link>
-                             ) : (
-                                 <div className="p-4 border rounded-lg bg-card flex flex-col justify-between shadow-sm opacity-50">
-                                     <h4 className="text-muted-foreground text-sm font-medium">EQ Bank Card</h4>
-                                     <p className="text-2xl font-bold mt-2 text-primary">{formatCurrency(0)}</p>
-                                 </div>
-                             )}
-                         </>
+                             );
+                         })
                      )}
                  </div>
              </div>
+
+             <CustomizeKeyAccountsDialog
+                 open={isCustomizeOpen}
+                 onOpenChange={setIsCustomizeOpen}
+                 accounts={accounts}
+                 selectedIds={activeKeyAccountIds}
+                 defaultIds={defaultKeyAccountIds}
+                 onSave={handleSaveKeyAccounts}
+             />
 
               <Tabs defaultValue="income" className="w-full">
                 <TabsList className="grid w-full grid-cols-4 bg-secondary/50 mb-6 no-print h-auto">
