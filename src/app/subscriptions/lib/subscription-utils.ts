@@ -12,6 +12,7 @@ import {
 } from 'date-fns';
 import type {
   SubscriptionItem,
+  SubscriptionSubItem,
   SubscriptionBillingFrequency,
   SubscriptionStatus,
   SavingsRecurrence,
@@ -41,6 +42,24 @@ export const SUBSCRIPTION_STATUSES: {
   { value: 'paused', label: 'Paused' },
   { value: 'cancelled', label: 'Cancelled' },
 ];
+
+export const SUBSCRIPTION_TAX_RATES: {
+  value: number;
+  label: string;
+}[] = [
+  { value: 0, label: 'No Tax (0%)' },
+  { value: 5, label: '5% (GST)' },
+  { value: 8, label: '8% (PST)' },
+  { value: 13, label: '13% (HST)' },
+];
+
+export function getTaxMultiplier(taxRate?: number | null): number {
+  return 1 + (Number(taxRate) || 0) / 100;
+}
+
+export function applyTax(amount: number, taxRate?: number | null): number {
+  return Math.round(amount * getTaxMultiplier(taxRate) * 100) / 100;
+}
 
 export const SUBSCRIPTION_CATEGORY_PRESETS: string[] = [
   'Streaming & Media',
@@ -94,6 +113,10 @@ export function isBillableSubscription(item: Pick<SubscriptionItem, 'status'>): 
   return status === 'active' || status === 'trial';
 }
 
+export function hasSubItems(item: Pick<SubscriptionItem, 'subItems'>): boolean {
+  return Array.isArray(item.subItems) && item.subItems.length > 0;
+}
+
 export function isNonMonthlyFrequency(frequency: SubscriptionBillingFrequency): boolean {
   return (
     frequency === 'Quarterly' ||
@@ -101,6 +124,13 @@ export function isNonMonthlyFrequency(frequency: SubscriptionBillingFrequency): 
     frequency === 'Annually' ||
     frequency === 'Bi-Annually'
   );
+}
+
+export function hasNonMonthlyBilling(item: Pick<SubscriptionItem, 'billingFrequency' | 'subItems'>): boolean {
+  if (hasSubItems(item)) {
+    return item.subItems!.some(si => isBillableSubscription(si) && isNonMonthlyFrequency(si.billingFrequency));
+  }
+  return isNonMonthlyFrequency(item.billingFrequency);
 }
 
 export function getSubscriptionExchangeRate(
@@ -113,11 +143,25 @@ export function getSubscriptionExchangeRate(
   return currentRate || 1.35;
 }
 
-export function getCostInCad(
-  item: Pick<SubscriptionItem, 'cost' | 'currency' | 'exchangeRateType'>,
+export function getSubItemCostCad(
+  parent: Pick<SubscriptionItem, 'currency' | 'exchangeRateType' | 'taxRate'>,
+  subItem: Pick<SubscriptionSubItem, 'cost'>,
   currentRate: number | null
 ): number {
-  return item.cost * getSubscriptionExchangeRate(item, currentRate);
+  return subItem.cost * getTaxMultiplier(parent.taxRate) * getSubscriptionExchangeRate(parent, currentRate);
+}
+
+export function getCostInCad(
+  item: Pick<SubscriptionItem, 'cost' | 'taxRate' | 'currency' | 'exchangeRateType' | 'subItems'>,
+  currentRate: number | null
+): number {
+  const rate = getSubscriptionExchangeRate(item, currentRate);
+  const taxMult = getTaxMultiplier(item.taxRate);
+  if (hasSubItems(item)) {
+    const active = item.subItems!.filter(isBillableSubscription);
+    return active.reduce((sum, si) => sum + si.cost * taxMult * rate, 0);
+  }
+  return item.cost * taxMult * rate;
 }
 
 export function getMonthlyCostFromAmount(cost: number, frequency: SubscriptionBillingFrequency): number {
@@ -163,17 +207,124 @@ export function getAnnualCostFromAmount(cost: number, frequency: SubscriptionBil
 }
 
 export function getMonthlyCostCad(
-  item: Pick<SubscriptionItem, 'cost' | 'billingFrequency' | 'currency' | 'exchangeRateType'>,
+  item: Pick<SubscriptionItem, 'cost' | 'taxRate' | 'billingFrequency' | 'currency' | 'exchangeRateType' | 'subItems'>,
   currentRate: number | null
 ): number {
-  return getMonthlyCostFromAmount(getCostInCad(item, currentRate), item.billingFrequency);
+  const rate = getSubscriptionExchangeRate(item, currentRate);
+  const taxMult = getTaxMultiplier(item.taxRate);
+  if (hasSubItems(item)) {
+    return item.subItems!
+      .filter(isBillableSubscription)
+      .reduce((sum, si) => sum + getMonthlyCostFromAmount(si.cost * taxMult * rate, si.billingFrequency), 0);
+  }
+  return getMonthlyCostFromAmount(item.cost * taxMult * rate, item.billingFrequency);
 }
 
 export function getAnnualCostCad(
-  item: Pick<SubscriptionItem, 'cost' | 'billingFrequency' | 'currency' | 'exchangeRateType'>,
+  item: Pick<SubscriptionItem, 'cost' | 'taxRate' | 'billingFrequency' | 'currency' | 'exchangeRateType' | 'subItems'>,
   currentRate: number | null
 ): number {
-  return getAnnualCostFromAmount(getCostInCad(item, currentRate), item.billingFrequency);
+  const rate = getSubscriptionExchangeRate(item, currentRate);
+  const taxMult = getTaxMultiplier(item.taxRate);
+  if (hasSubItems(item)) {
+    return item.subItems!
+      .filter(isBillableSubscription)
+      .reduce((sum, si) => sum + getAnnualCostFromAmount(si.cost * taxMult * rate, si.billingFrequency), 0);
+  }
+  return getAnnualCostFromAmount(item.cost * taxMult * rate, item.billingFrequency);
+}
+
+export function getNonMonthlyAnnualCostCad(
+  item: Pick<SubscriptionItem, 'cost' | 'taxRate' | 'billingFrequency' | 'currency' | 'exchangeRateType' | 'subItems'>,
+  currentRate: number | null
+): number {
+  const rate = getSubscriptionExchangeRate(item, currentRate);
+  const taxMult = getTaxMultiplier(item.taxRate);
+  if (hasSubItems(item)) {
+    return item.subItems!
+      .filter(si => isBillableSubscription(si) && isNonMonthlyFrequency(si.billingFrequency))
+      .reduce((sum, si) => sum + getAnnualCostFromAmount(si.cost * taxMult * rate, si.billingFrequency), 0);
+  }
+  return isNonMonthlyFrequency(item.billingFrequency)
+    ? getAnnualCostFromAmount(item.cost * taxMult * rate, item.billingFrequency)
+    : 0;
+}
+
+export function getNextRenewalDateForSubscription(item: SubscriptionItem): string {
+  if (hasSubItems(item)) {
+    const billable = item.subItems!.filter(si => isBillableSubscription(si) && Boolean(si.nextRenewalDate));
+    const pool = billable.length > 0 ? billable : item.subItems!.filter(si => Boolean(si.nextRenewalDate));
+    const sorted = [...pool].sort((a, b) => a.nextRenewalDate.localeCompare(b.nextRenewalDate));
+    return sorted[0]?.nextRenewalDate || item.nextRenewalDate;
+  }
+  return item.nextRenewalDate;
+}
+
+export interface EffectiveRenewalUnit {
+  unitId: string;
+  parent: SubscriptionItem;
+  subItem?: SubscriptionSubItem;
+  displayName: string;
+  cost: number;
+  costCad: number;
+  currency: 'CAD' | 'USD';
+  billingFrequency: SubscriptionBillingFrequency;
+  nextRenewalDate: string;
+  status: SubscriptionStatus;
+  autoRenew: boolean;
+  notes?: string;
+}
+
+/**
+ * Flattens a subscription into its individual renewal unit(s).
+ * Single subscriptions yield 1 unit; multi-item billers (e.g. ClouDNS) yield 1 unit per sub-item.
+ */
+export function getRenewalUnits(
+  item: SubscriptionItem,
+  currentRate: number | null,
+  billableOnly: boolean = false
+): EffectiveRenewalUnit[] {
+  const currency = item.currency || 'CAD';
+  const rate = getSubscriptionExchangeRate(item, currentRate);
+  const taxMult = getTaxMultiplier(item.taxRate);
+
+  if (hasSubItems(item)) {
+    const parentBillable = isBillableSubscription(item);
+    return item.subItems!
+      .filter(si => !billableOnly || (parentBillable && isBillableSubscription(si)))
+      .map(si => ({
+        unitId: `${item.id}:${si.id}`,
+        parent: item,
+        subItem: si,
+        displayName: `${item.serviceName} — ${si.name}`,
+        cost: applyTax(si.cost, item.taxRate),
+        costCad: si.cost * taxMult * rate,
+        currency,
+        billingFrequency: si.billingFrequency,
+        nextRenewalDate: si.nextRenewalDate,
+        status: getEffectiveStatus(si),
+        autoRenew: si.autoRenew ?? item.autoRenew ?? true,
+        notes: si.notes || item.notes,
+      }));
+  }
+
+  if (billableOnly && !isBillableSubscription(item)) return [];
+
+  return [
+    {
+      unitId: item.id,
+      parent: item,
+      displayName: item.serviceName,
+      cost: applyTax(item.cost, item.taxRate),
+      costCad: item.cost * taxMult * rate,
+      currency,
+      billingFrequency: item.billingFrequency,
+      nextRenewalDate: item.nextRenewalDate,
+      status: getEffectiveStatus(item),
+      autoRenew: item.autoRenew ?? true,
+      notes: item.notes,
+    },
+  ];
 }
 
 export function advanceDateByFrequency(date: Date, frequency: SubscriptionBillingFrequency): Date {
@@ -256,7 +407,9 @@ export interface MonthlyRenewalOccurrence {
   amountCad: number;
   nativeAmount: number;
   currency: 'CAD' | 'USD';
+  billingFrequency: SubscriptionBillingFrequency;
   subscription: SubscriptionItem;
+  subItem?: SubscriptionSubItem;
 }
 
 export interface TwelveMonthBucket {
@@ -297,41 +450,45 @@ export function buildTwelveMonthProjection(
   }
 
   for (const sub of subscriptions) {
-    if (!isBillableSubscription(sub) || !sub.nextRenewalDate) continue;
+    const units = getRenewalUnits(sub, currentRate, true);
 
-    let cursor = parseLocalDate(sub.nextRenewalDate);
-    let safety = 0;
+    for (const unit of units) {
+      if (!unit.nextRenewalDate) continue;
 
-    // Fast-forward past dates into the 12-month window
-    while (isBefore(cursor, startMonth) && safety < 200) {
-      cursor = advanceDateByFrequency(cursor, sub.billingFrequency);
-      safety++;
-    }
+      let cursor = parseLocalDate(unit.nextRenewalDate);
+      let safety = 0;
 
-    const amountCad = getCostInCad(sub, currentRate);
-    const isIrregular = isNonMonthlyFrequency(sub.billingFrequency);
-
-    while (!isAfter(cursor, windowEnd) && safety < 400) {
-      const monthKey = format(cursor, 'yyyy-MM');
-      const bucket = bucketMap.get(monthKey);
-      if (bucket) {
-        bucket.occurrences.push({
-          date: formatLocalDate(cursor),
-          monthKey,
-          amountCad,
-          nativeAmount: sub.cost,
-          currency: sub.currency || 'CAD',
-          subscription: sub,
-        });
-        if (isIrregular) {
-          bucket.irregularTotalCad += amountCad;
-        } else {
-          bucket.monthlyTotalCad += amountCad;
-        }
-        bucket.totalCad += amountCad;
+      while (isBefore(cursor, startMonth) && safety < 200) {
+        cursor = advanceDateByFrequency(cursor, unit.billingFrequency);
+        safety++;
       }
-      cursor = advanceDateByFrequency(cursor, sub.billingFrequency);
-      safety++;
+
+      const isIrregular = isNonMonthlyFrequency(unit.billingFrequency);
+
+      while (!isAfter(cursor, windowEnd) && safety < 400) {
+        const monthKey = format(cursor, 'yyyy-MM');
+        const bucket = bucketMap.get(monthKey);
+        if (bucket) {
+          bucket.occurrences.push({
+            date: formatLocalDate(cursor),
+            monthKey,
+            amountCad: unit.costCad,
+            nativeAmount: unit.cost,
+            currency: unit.currency,
+            billingFrequency: unit.billingFrequency,
+            subscription: sub,
+            subItem: unit.subItem,
+          });
+          if (isIrregular) {
+            bucket.irregularTotalCad += unit.costCad;
+          } else {
+            bucket.monthlyTotalCad += unit.costCad;
+          }
+          bucket.totalCad += unit.costCad;
+        }
+        cursor = advanceDateByFrequency(cursor, unit.billingFrequency);
+        safety++;
+      }
     }
   }
 

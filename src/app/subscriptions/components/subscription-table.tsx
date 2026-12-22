@@ -1,12 +1,15 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { format } from 'date-fns';
 import {
   ArrowUpDown,
   CalendarPlus,
+  ChevronDown,
+  ChevronRight,
   ExternalLink,
+  Layers,
   Link2,
   MoreHorizontal,
   PauseCircle,
@@ -18,7 +21,12 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { SavingsItem, SubscriptionBillingFrequency, SubscriptionItem } from '@/types';
+import type {
+  SavingsItem,
+  SubscriptionBillingFrequency,
+  SubscriptionItem,
+  SubscriptionSubItem,
+} from '@/types';
 import {
   Table,
   TableBody,
@@ -60,15 +68,22 @@ import { cn } from '@/lib/utils';
 import { buildGoogleCalendarUrl } from '@/lib/subscription-calendar';
 import {
   BILLING_FREQUENCIES,
+  applyTax,
   formatCad,
   formatCurrency,
   getAnnualCostCad,
+  getAnnualCostFromAmount,
   getCostInCad,
   getDaysUntilRenewal,
   getEffectiveStatus,
   getFrequencyShortLabel,
   getMonthlyCostCad,
+  getMonthlyCostFromAmount,
+  getNextRenewalDateForSubscription,
+  getSubItemCostCad,
   getSubscriptionCategoryLabel,
+  hasNonMonthlyBilling,
+  hasSubItems,
   isBillableSubscription,
   isNonMonthlyFrequency,
   parseLocalDate,
@@ -96,7 +111,7 @@ interface SubscriptionTableProps {
   savingsMap: Record<string, SavingsItem>;
   exchangeRate: number;
   onEdit: (item: SubscriptionItem) => void;
-  onMarkRenewed: (item: SubscriptionItem) => void;
+  onMarkRenewed: (item: SubscriptionItem, subItemId?: string) => void;
   onTogglePause: (item: SubscriptionItem) => void;
   onOpenLinkDialog: (item: SubscriptionItem) => void;
   onDelete: (id: string) => void;
@@ -168,11 +183,16 @@ export function SubscriptionTable({
   const [frequencyFilter, setFrequencyFilter] = useState<string>('all');
   const [accountFilter, setAccountFilter] = useState<string>('all');
   const [groupBy, setGroupBy] = useState<GroupByOption>('none');
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [sortConfig, setSortConfig] = useState<{
     key: SortKey;
     direction: 'ascending' | 'descending';
   }>({ key: 'nextRenewalDate', direction: 'ascending' });
   const [deletingItem, setDeletingItem] = useState<SubscriptionItem | null>(null);
+
+  const toggleExpanded = (id: string) => {
+    setExpandedIds(prev => ({ ...prev, [id]: !prev[id] }));
+  };
 
   const requestSort = (key: SortKey) => {
     setSortConfig(prev =>
@@ -207,15 +227,14 @@ export function SubscriptionTable({
         return false;
       }
 
-      if (frequencyFilter === 'non-monthly' && !isNonMonthlyFrequency(sub.billingFrequency)) {
+      if (frequencyFilter === 'non-monthly' && !hasNonMonthlyBilling(sub)) {
         return false;
       }
-      if (
-        frequencyFilter !== 'all' &&
-        frequencyFilter !== 'non-monthly' &&
-        sub.billingFrequency !== frequencyFilter
-      ) {
-        return false;
+      if (frequencyFilter !== 'all' && frequencyFilter !== 'non-monthly') {
+        const matchesFreq = hasSubItems(sub)
+          ? sub.subItems!.some(si => si.billingFrequency === frequencyFilter)
+          : sub.billingFrequency === frequencyFilter;
+        if (!matchesFreq) return false;
       }
 
       if (accountFilter !== 'all' && sub.accountId !== accountFilter) return false;
@@ -224,11 +243,19 @@ export function SubscriptionTable({
         const accountName = (accountMap[sub.accountId] || '').toLowerCase();
         const catName = getSubscriptionCategoryLabel(sub, categoryMap).toLowerCase();
         const notes = (sub.notes || '').toLowerCase();
+        const subItemMatch = hasSubItems(sub)
+          ? sub.subItems!.some(
+              si =>
+                si.name.toLowerCase().includes(q) ||
+                (si.notes || '').toLowerCase().includes(q)
+            )
+          : false;
         if (
           !sub.serviceName.toLowerCase().includes(q) &&
           !accountName.includes(q) &&
           !catName.includes(q) &&
-          !notes.includes(q)
+          !notes.includes(q) &&
+          !subItemMatch
         ) {
           return false;
         }
@@ -250,10 +277,13 @@ export function SubscriptionTable({
           aVal = FREQUENCY_ORDER[a.billingFrequency] || 99;
           bVal = FREQUENCY_ORDER[b.billingFrequency] || 99;
           break;
-        case 'nextRenewalDate':
-          aVal = a.nextRenewalDate ? parseLocalDate(a.nextRenewalDate).getTime() : Number.MAX_SAFE_INTEGER;
-          bVal = b.nextRenewalDate ? parseLocalDate(b.nextRenewalDate).getTime() : Number.MAX_SAFE_INTEGER;
+        case 'nextRenewalDate': {
+          const aNext = getNextRenewalDateForSubscription(a);
+          const bNext = getNextRenewalDateForSubscription(b);
+          aVal = aNext ? parseLocalDate(aNext).getTime() : Number.MAX_SAFE_INTEGER;
+          bVal = bNext ? parseLocalDate(bNext).getTime() : Number.MAX_SAFE_INTEGER;
           break;
+        }
         case 'costCad':
           aVal = getCostInCad(a, exchangeRate);
           bVal = getCostInCad(b, exchangeRate);
@@ -295,7 +325,7 @@ export function SubscriptionTable({
     for (const sub of filteredAndSorted) {
       let key = 'Other';
       if (groupBy === 'frequency') {
-        key = sub.billingFrequency;
+        key = hasSubItems(sub) ? 'Multi-Item Billers' : sub.billingFrequency;
       } else if (groupBy === 'category') {
         key = getSubscriptionCategoryLabel(sub, categoryMap);
       } else if (groupBy === 'account') {
@@ -335,8 +365,8 @@ export function SubscriptionTable({
     );
   }, [filteredAndSorted, exchangeRate]);
 
-  const renderStatusBadge = (sub: SubscriptionItem) => {
-    const status = getEffectiveStatus(sub);
+  const renderStatusBadge = (statusInput?: string) => {
+    const status = statusInput || 'active';
     if (status === 'active') return null;
     if (status === 'trial') {
       return (
@@ -359,11 +389,15 @@ export function SubscriptionTable({
     );
   };
 
-  const renderRenewalCell = (sub: SubscriptionItem) => {
-    if (!sub.nextRenewalDate) return <span className="text-muted-foreground">-</span>;
-    const isBillable = isBillableSubscription(sub);
-    const days = getDaysUntilRenewal(sub.nextRenewalDate);
-    const formatted = format(parseLocalDate(sub.nextRenewalDate), 'MMM d, yyyy');
+  const renderDateAndCountdown = (
+    dateStr?: string,
+    isBillable: boolean = true,
+    autoRenew: boolean = true,
+    subtitle?: string
+  ) => {
+    if (!dateStr) return <span className="text-muted-foreground">-</span>;
+    const days = getDaysUntilRenewal(dateStr);
+    const formatted = format(parseLocalDate(dateStr), 'MMM d, yyyy');
 
     let countdown: JSX.Element | null = null;
     if (isBillable && days !== null) {
@@ -395,9 +429,14 @@ export function SubscriptionTable({
     return (
       <div>
         <div className="text-sm whitespace-nowrap">{formatted}</div>
+        {subtitle && (
+          <div className="text-[11px] text-muted-foreground truncate max-w-[150px]" title={subtitle}>
+            {subtitle}
+          </div>
+        )}
         <div className="flex items-center gap-1 flex-wrap">
           {countdown}
-          {sub.autoRenew === false && isBillable && (
+          {!autoRenew && isBillable && (
             <Badge variant="outline" className="text-[10px] px-1 py-0 mt-0.5 text-muted-foreground">
               Manual
             </Badge>
@@ -407,176 +446,345 @@ export function SubscriptionTable({
     );
   };
 
-  const renderRow = (item: SubscriptionItem) => {
-    const status = getEffectiveStatus(item);
-    const isInactive = status === 'paused' || status === 'cancelled';
-    const costCad = getCostInCad(item, exchangeRate);
-    const monthlyCad = getMonthlyCostCad(item, exchangeRate);
-    const annualCad = getAnnualCostCad(item, exchangeRate);
-    const linkedFund = item.sinkingFundId ? savingsMap[item.sinkingFundId] : undefined;
-    const isIrregular = isNonMonthlyFrequency(item.billingFrequency);
-    const categoryLabel = getSubscriptionCategoryLabel(item, categoryMap);
+  const renderSubItemRow = (parent: SubscriptionItem, subItem: SubscriptionSubItem) => {
+    const parentInactive = !isBillableSubscription(parent);
+    const itemStatus = getEffectiveStatus(subItem);
+    const isInactive = parentInactive || itemStatus === 'paused' || itemStatus === 'cancelled';
+    const costCad = getSubItemCostCad(parent, subItem, exchangeRate);
+    const monthlyCad = getMonthlyCostFromAmount(costCad, subItem.billingFrequency);
+    const annualCad = getAnnualCostFromAmount(costCad, subItem.billingFrequency);
+    const isIrregular = isNonMonthlyFrequency(subItem.billingFrequency);
 
     return (
-      <TableRow key={item.id} className={cn(isInactive && 'opacity-60')}>
-        <TableCell>
-          <div className="space-y-1">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <button
-                type="button"
-                onClick={() => onEdit(item)}
-                className="font-medium hover:underline text-left"
-              >
-                {item.serviceName}
-              </button>
-              {renderStatusBadge(item)}
-              {categoryLabel !== 'Uncategorized' && (
-                <Badge variant="outline" className="text-[10px] px-1.5 py-0 font-normal">
-                  {categoryLabel}
-                </Badge>
-              )}
-              {item.manageUrl && (
-                <a
-                  href={item.manageUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title="Manage / cancel subscription"
-                  className="text-muted-foreground hover:text-primary"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </a>
-              )}
-            </div>
-            <div className="flex items-center gap-2 flex-wrap text-xs text-muted-foreground">
-              {item.accountId && accountMap[item.accountId] && (
-                <span>{accountMap[item.accountId]}</span>
-              )}
-              {linkedFund && (
-                <Link
-                  href={`/sinking-funds/${linkedFund.id}`}
-                  className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 hover:underline"
-                >
-                  <PiggyBank className="h-3 w-3" />
-                  {linkedFund.name}
-                </Link>
-              )}
-            </div>
-            {item.notes && (
-              <p className="text-xs text-muted-foreground line-clamp-1 max-w-[280px]" title={item.notes}>
-                {item.notes}
-              </p>
-            )}
+      <TableRow
+        key={`${parent.id}-${subItem.id}`}
+        className={cn('bg-muted/25 hover:bg-muted/40', isInactive && 'opacity-60')}
+      >
+        <TableCell className="pl-10">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-sm font-medium">{subItem.name}</span>
+            {renderStatusBadge(itemStatus)}
           </div>
-        </TableCell>
-        <TableCell>
-          <Badge variant={isIrregular ? 'default' : 'secondary'} className="whitespace-nowrap">
-            {getFrequencyShortLabel(item.billingFrequency)}
-          </Badge>
-        </TableCell>
-        <TableCell>{renderRenewalCell(item)}</TableCell>
-        <TableCell className="text-right whitespace-nowrap">
-          <div className="font-medium">{formatCad(costCad)}</div>
-          {item.currency === 'USD' && (
-            <div className="text-xs text-muted-foreground">{formatCurrency(item.cost, 'USD')}</div>
+          {subItem.notes && (
+            <p className="text-xs text-muted-foreground line-clamp-1 max-w-[260px]">
+              {subItem.notes}
+            </p>
           )}
         </TableCell>
-        <TableCell className="text-right whitespace-nowrap font-medium">
+        <TableCell>
+          <Badge variant={isIrregular ? 'outline' : 'secondary'} className="whitespace-nowrap text-[11px]">
+            {getFrequencyShortLabel(subItem.billingFrequency)}
+          </Badge>
+        </TableCell>
+        <TableCell>
+          {renderDateAndCountdown(
+            subItem.nextRenewalDate,
+            !isInactive,
+            subItem.autoRenew ?? parent.autoRenew ?? true
+          )}
+        </TableCell>
+        <TableCell className="text-right whitespace-nowrap text-sm">
+          <div>{formatCad(costCad)}</div>
+          {parent.currency === 'USD' && (
+            <div className="text-xs text-muted-foreground">
+              {formatCurrency(applyTax(subItem.cost, parent.taxRate), 'USD')}
+            </div>
+          )}
+        </TableCell>
+        <TableCell className="text-right whitespace-nowrap text-sm">
           {isInactive ? <span className="text-muted-foreground">—</span> : formatCad(monthlyCad)}
         </TableCell>
-        <TableCell className="text-right whitespace-nowrap text-muted-foreground">
+        <TableCell className="text-right whitespace-nowrap text-sm text-muted-foreground">
           {isInactive ? '—' : formatCad(annualCad)}
         </TableCell>
         <TableCell className="text-right no-print">
           <div className="flex justify-end items-center gap-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8"
-              title="Edit Subscription"
-              onClick={() => onEdit(item)}
-            >
-              <Pencil className="h-4 w-4" />
-            </Button>
             {!isInactive && (
               <Button
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="h-8 w-8"
-                title="Mark Renewed (advance next date)"
-                onClick={() => onMarkRenewed(item)}
+                className="h-7 w-7"
+                title={`Mark "${subItem.name}" renewed`}
+                onClick={() => onMarkRenewed(parent, subItem.id)}
               >
-                <RefreshCw className="h-4 w-4" />
+                <RefreshCw className="h-3.5 w-3.5" />
               </Button>
             )}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" className="h-8 w-8" title="More actions">
-                  <MoreHorizontal className="h-4 w-4" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-48">
-                <DropdownMenuItem onSelect={() => onEdit(item)}>
-                  <Pencil className="mr-2 h-4 w-4" />
-                  Edit Subscription
-                </DropdownMenuItem>
-                {!isInactive && (
-                  <DropdownMenuItem onSelect={() => onMarkRenewed(item)}>
-                    <RefreshCw className="mr-2 h-4 w-4" />
-                    Mark Renewed
-                  </DropdownMenuItem>
-                )}
-                <DropdownMenuItem onSelect={() => onOpenLinkDialog(item)}>
-                  <Link2 className="mr-2 h-4 w-4" />
-                  {linkedFund ? 'Change Linked Fund' : 'Link Sinking Fund'}
-                </DropdownMenuItem>
-                {item.nextRenewalDate && (
-                  <DropdownMenuItem asChild>
-                    <a
-                      href={buildGoogleCalendarUrl(item, accountMap, categoryMap, exchangeRate)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      <CalendarPlus className="mr-2 h-4 w-4" />
-                      Add to Google Calendar
-                    </a>
-                  </DropdownMenuItem>
-                )}
-                <DropdownMenuItem onSelect={() => onTogglePause(item)}>
-                  {status === 'paused' || status === 'cancelled' ? (
-                    <>
-                      <PlayCircle className="mr-2 h-4 w-4" />
-                      Resume Subscription
-                    </>
-                  ) : (
-                    <>
-                      <PauseCircle className="mr-2 h-4 w-4" />
-                      Pause Subscription
-                    </>
-                  )}
-                </DropdownMenuItem>
-                {item.manageUrl && (
-                  <DropdownMenuItem asChild>
-                    <a href={item.manageUrl} target="_blank" rel="noopener noreferrer">
-                      <ExternalLink className="mr-2 h-4 w-4" />
-                      Open Billing Page
-                    </a>
-                  </DropdownMenuItem>
-                )}
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  className="text-destructive focus:text-destructive"
-                  onSelect={() => setDeletingItem(item)}
+            {subItem.nextRenewalDate && (
+              <Button
+                asChild
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7"
+                title={`Add "${subItem.name}" to Google Calendar`}
+              >
+                <a
+                  href={buildGoogleCalendarUrl(parent, accountMap, categoryMap, exchangeRate, subItem)}
+                  target="_blank"
+                  rel="noopener noreferrer"
                 >
-                  <Trash2 className="mr-2 h-4 w-4" />
-                  Delete
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+                  <CalendarPlus className="h-3.5 w-3.5" />
+                </a>
+              </Button>
+            )}
           </div>
         </TableCell>
       </TableRow>
+    );
+  };
+
+  const renderRow = (item: SubscriptionItem) => {
+    const status = getEffectiveStatus(item);
+    const isInactive = status === 'paused' || status === 'cancelled';
+    const isMulti = hasSubItems(item);
+    const isExpanded = Boolean(expandedIds[item.id]) || (isMulti && searchQuery.trim().length > 0);
+    const costCad = getCostInCad(item, exchangeRate);
+    const monthlyCad = getMonthlyCostCad(item, exchangeRate);
+    const annualCad = getAnnualCostCad(item, exchangeRate);
+    const linkedFund = item.sinkingFundId ? savingsMap[item.sinkingFundId] : undefined;
+    const isIrregular = hasNonMonthlyBilling(item);
+    const categoryLabel = getSubscriptionCategoryLabel(item, categoryMap);
+
+    const sortedSubItems = isMulti
+      ? [...item.subItems!].sort((a, b) => a.nextRenewalDate.localeCompare(b.nextRenewalDate))
+      : [];
+
+    const activeSubItems = sortedSubItems.filter(isBillableSubscription);
+    const soonestSub = activeSubItems[0] || sortedSubItems[0];
+    const nextDate = isMulti ? soonestSub?.nextRenewalDate : item.nextRenewalDate;
+
+    const uniqueFrequencies = isMulti
+      ? Array.from(new Set((activeSubItems.length > 0 ? activeSubItems : sortedSubItems).map(si => si.billingFrequency)))
+      : [item.billingFrequency];
+
+    const freqLabel =
+      uniqueFrequencies.length === 1
+        ? getFrequencyShortLabel(uniqueFrequencies[0])
+        : `Mixed (${sortedSubItems.length})`;
+
+    return (
+      <React.Fragment key={item.id}>
+        <TableRow className={cn(isInactive && 'opacity-60')}>
+          <TableCell>
+            <div className="space-y-1">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {isMulti && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-6 w-6 -ml-1.5 shrink-0"
+                    title={isExpanded ? 'Collapse items' : 'Expand items'}
+                    onClick={() => toggleExpanded(item.id)}
+                  >
+                    {isExpanded ? (
+                      <ChevronDown className="h-4 w-4" />
+                    ) : (
+                      <ChevronRight className="h-4 w-4" />
+                    )}
+                  </Button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onEdit(item)}
+                  className="font-medium hover:underline text-left"
+                >
+                  {item.serviceName}
+                </button>
+                {isMulti && (
+                  <button
+                    type="button"
+                    onClick={() => toggleExpanded(item.id)}
+                    className="inline-flex items-center"
+                  >
+                    <Badge variant="secondary" className="text-[10px] px-1.5 py-0 gap-1 hover:bg-secondary/80">
+                      <Layers className="h-2.5 w-2.5" />
+                      {sortedSubItems.length} {sortedSubItems.length === 1 ? 'item' : 'items'}
+                    </Badge>
+                  </button>
+                )}
+                {renderStatusBadge(status)}
+                {categoryLabel !== 'Uncategorized' && (
+                  <Badge variant="outline" className="text-[10px] px-1.5 py-0 font-normal">
+                    {categoryLabel}
+                  </Badge>
+                )}
+                {item.manageUrl && (
+                  <a
+                    href={item.manageUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Manage / cancel subscription"
+                    className="text-muted-foreground hover:text-primary"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                )}
+              </div>
+              <div className={cn('flex items-center gap-2 flex-wrap text-xs text-muted-foreground', isMulti && 'pl-6')}>
+                {item.accountId && accountMap[item.accountId] && (
+                  <span>{accountMap[item.accountId]}</span>
+                )}
+                {linkedFund && (
+                  <Link
+                    href={`/sinking-funds/${linkedFund.id}`}
+                    className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 hover:underline"
+                  >
+                    <PiggyBank className="h-3 w-3" />
+                    {linkedFund.name}
+                  </Link>
+                )}
+              </div>
+              {item.notes && (
+                <p
+                  className={cn('text-xs text-muted-foreground line-clamp-1 max-w-[280px]', isMulti && 'pl-6')}
+                  title={item.notes}
+                >
+                  {item.notes}
+                </p>
+              )}
+            </div>
+          </TableCell>
+          <TableCell>
+            <Badge variant={isIrregular ? 'default' : 'secondary'} className="whitespace-nowrap">
+              {freqLabel}
+            </Badge>
+          </TableCell>
+          <TableCell>
+            {renderDateAndCountdown(
+              nextDate,
+              !isInactive,
+              isMulti ? (soonestSub?.autoRenew ?? true) : (item.autoRenew ?? true),
+              isMulti && soonestSub ? `Next: ${soonestSub.name}` : undefined
+            )}
+          </TableCell>
+          <TableCell className="text-right whitespace-nowrap">
+            <div className="font-medium">{formatCad(costCad)}</div>
+            {isMulti ? (
+              <div className="text-[11px] text-muted-foreground">
+                across {activeSubItems.length} active
+                {item.taxRate ? ` · incl. ${item.taxRate}% tax` : ''}
+              </div>
+            ) : (
+              <>
+                {item.currency === 'USD' && (
+                  <div className="text-xs text-muted-foreground">
+                    {formatCurrency(applyTax(item.cost, item.taxRate), 'USD')}
+                  </div>
+                )}
+                {item.taxRate ? (
+                  <div className="text-[11px] text-muted-foreground">incl. {item.taxRate}% tax</div>
+                ) : null}
+              </>
+            )}
+          </TableCell>
+          <TableCell className="text-right whitespace-nowrap font-medium">
+            {isInactive ? <span className="text-muted-foreground">—</span> : formatCad(monthlyCad)}
+          </TableCell>
+          <TableCell className="text-right whitespace-nowrap text-muted-foreground">
+            {isInactive ? '—' : formatCad(annualCad)}
+          </TableCell>
+          <TableCell className="text-right no-print">
+            <div className="flex justify-end items-center gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8"
+                title="Edit Subscription"
+                onClick={() => onEdit(item)}
+              >
+                <Pencil className="h-4 w-4" />
+              </Button>
+              {!isInactive && !isMulti && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-8 w-8"
+                  title="Mark Renewed (advance next date)"
+                  onClick={() => onMarkRenewed(item)}
+                >
+                  <RefreshCw className="h-4 w-4" />
+                </Button>
+              )}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="icon" className="h-8 w-8" title="More actions">
+                    <MoreHorizontal className="h-4 w-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-52">
+                  <DropdownMenuItem onSelect={() => onEdit(item)}>
+                    <Pencil className="mr-2 h-4 w-4" />
+                    {isMulti ? 'Edit Biller & Items' : 'Edit Subscription'}
+                  </DropdownMenuItem>
+                  {isMulti && (
+                    <DropdownMenuItem onSelect={() => toggleExpanded(item.id)}>
+                      <Layers className="mr-2 h-4 w-4" />
+                      {isExpanded ? 'Hide Sub-Items' : 'Show Sub-Items'}
+                    </DropdownMenuItem>
+                  )}
+                  {!isInactive && !isMulti && (
+                    <DropdownMenuItem onSelect={() => onMarkRenewed(item)}>
+                      <RefreshCw className="mr-2 h-4 w-4" />
+                      Mark Renewed
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuItem onSelect={() => onOpenLinkDialog(item)}>
+                    <Link2 className="mr-2 h-4 w-4" />
+                    {linkedFund ? 'Change Linked Fund' : 'Link Sinking Fund'}
+                  </DropdownMenuItem>
+                  {!isMulti && item.nextRenewalDate && (
+                    <DropdownMenuItem asChild>
+                      <a
+                        href={buildGoogleCalendarUrl(item, accountMap, categoryMap, exchangeRate)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <CalendarPlus className="mr-2 h-4 w-4" />
+                        Add to Google Calendar
+                      </a>
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuItem onSelect={() => onTogglePause(item)}>
+                    {status === 'paused' || status === 'cancelled' ? (
+                      <>
+                        <PlayCircle className="mr-2 h-4 w-4" />
+                        Resume Subscription
+                      </>
+                    ) : (
+                      <>
+                        <PauseCircle className="mr-2 h-4 w-4" />
+                        Pause Subscription
+                      </>
+                    )}
+                  </DropdownMenuItem>
+                  {item.manageUrl && (
+                    <DropdownMenuItem asChild>
+                      <a href={item.manageUrl} target="_blank" rel="noopener noreferrer">
+                        <ExternalLink className="mr-2 h-4 w-4" />
+                        Open Billing Page
+                      </a>
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    className="text-destructive focus:text-destructive"
+                    onSelect={() => setDeletingItem(item)}
+                  >
+                    <Trash2 className="mr-2 h-4 w-4" />
+                    Delete
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          </TableCell>
+        </TableRow>
+        {isMulti && isExpanded && sortedSubItems.map(si => renderSubItemRow(item, si))}
+      </React.Fragment>
     );
   };
 
@@ -586,7 +794,7 @@ export function SubscriptionTable({
         <div className="relative flex-1 max-w-sm">
           <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
           <Input
-            placeholder="Search services, cards, categories, notes..."
+            placeholder="Search services, domains, cards, notes..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="pl-9"
@@ -750,7 +958,7 @@ export function SubscriptionTable({
           <AlertDialogHeader>
             <AlertDialogTitle>Delete &ldquo;{deletingItem?.serviceName}&rdquo;?</AlertDialogTitle>
             <AlertDialogDescription>
-              This action cannot be undone. This will permanently delete this subscription (any linked Sinking Fund will remain intact).
+              This action cannot be undone. This will permanently delete this subscription{deletingItem && hasSubItems(deletingItem) ? ` and all ${deletingItem.subItems!.length} of its renewal items` : ''} (any linked Sinking Fund will remain intact).
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

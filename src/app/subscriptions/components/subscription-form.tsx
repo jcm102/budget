@@ -2,9 +2,10 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useForm } from 'react-hook-form';
+import { useFieldArray, useForm } from 'react-hook-form';
 import * as z from 'zod';
 import { format } from 'date-fns';
+import { Layers, PlusCircle, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -36,6 +37,7 @@ import { Switch } from '@/components/ui/switch';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import type {
   SubscriptionItem,
+  SubscriptionSubItem,
   SubscriptionBillingFrequency,
   SubscriptionStatus,
   Category,
@@ -48,7 +50,10 @@ import {
   BILLING_FREQUENCIES,
   SUBSCRIPTION_CATEGORY_PRESETS,
   SUBSCRIPTION_STATUSES,
+  SUBSCRIPTION_TAX_RATES,
+  applyTax,
   formatCad,
+  formatCurrency,
   getAnnualCostCad,
   getMonthlyCostCad,
   isNonMonthlyFrequency,
@@ -56,38 +61,74 @@ import {
 
 type CategoryWithChildren = Category & { children: CategoryWithChildren[] };
 
-const formSchema = z.object({
-  accountId: z.string().min(1, 'A payment account is required.'),
-  serviceName: z.string().min(2, 'Service name must be at least 2 characters.'),
-  category: z.string().optional(),
-  billingFrequency: z.enum([
-    'Weekly',
-    'Bi-Weekly',
-    'Monthly',
-    'Quarterly',
-    'Semi-Annually',
-    'Annually',
-    'Bi-Annually',
-  ]),
-  cost: z.coerce.number().min(0, 'Cost must be a positive number.'),
-  currency: z.enum(['CAD', 'USD']),
-  exchangeRateType: z.enum(['current', '5year', '10year']),
-  nextRenewalDate: z.string().min(1, 'A renewal date is required.'),
-  status: z.enum(['active', 'trial', 'paused', 'cancelled']),
+const billingFrequencyEnum = z.enum([
+  'Weekly',
+  'Bi-Weekly',
+  'Monthly',
+  'Quarterly',
+  'Semi-Annually',
+  'Annually',
+  'Bi-Annually',
+]);
+
+const statusEnum = z.enum(['active', 'trial', 'paused', 'cancelled']);
+
+const subItemSchema = z.object({
+  id: z.string(),
+  name: z.string().min(1, 'Item name is required.'),
+  cost: z.coerce.number().min(0, 'Cost must be positive.'),
+  billingFrequency: billingFrequencyEnum,
+  nextRenewalDate: z.string().min(1, 'Renewal date is required.'),
+  status: statusEnum,
   autoRenew: z.boolean(),
-  budgetCategoryId: z.string().optional(),
-  includeInSinkingFund: z.boolean(),
-  sinkingFundId: z.string().optional(),
-  manageUrl: z
-    .string()
-    .trim()
-    .optional()
-    .refine(
-      (val) => !val || /^https?:\/\/.+/i.test(val),
-      'Must be a valid URL starting with http:// or https://'
-    ),
   notes: z.string().optional(),
 });
+
+const formSchema = z
+  .object({
+    accountId: z.string().min(1, 'A payment account is required.'),
+    serviceName: z.string().min(2, 'Service / biller name must be at least 2 characters.'),
+    category: z.string().optional(),
+    hasMultipleItems: z.boolean(),
+    billingFrequency: billingFrequencyEnum,
+    cost: z.coerce.number().min(0, 'Cost must be a positive number.'),
+    taxRate: z.coerce.number().min(0).max(100),
+    currency: z.enum(['CAD', 'USD']),
+    exchangeRateType: z.enum(['current', '5year', '10year']),
+    nextRenewalDate: z.string(),
+    status: statusEnum,
+    autoRenew: z.boolean(),
+    budgetCategoryId: z.string().optional(),
+    includeInSinkingFund: z.boolean(),
+    sinkingFundId: z.string().optional(),
+    manageUrl: z
+      .string()
+      .trim()
+      .optional()
+      .refine(
+        (val) => !val || /^https?:\/\/.+/i.test(val),
+        'Must be a valid URL starting with http:// or https://'
+      ),
+    notes: z.string().optional(),
+    subItems: z.array(subItemSchema),
+  })
+  .superRefine((values, ctx) => {
+    if (values.hasMultipleItems) {
+      if (values.subItems.length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['subItems'],
+          message: 'Add at least one renewal item or disable multiple items.',
+        });
+      }
+    } else if (!values.nextRenewalDate) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['nextRenewalDate'],
+        message: 'A renewal date is required.',
+      });
+    }
+  });
 
 type SubscriptionFormValues = z.infer<typeof formSchema>;
 
@@ -99,6 +140,10 @@ type SubscriptionFormProps = {
   editingItem: SubscriptionItem | null;
   savingsItems: SavingsItem[];
 };
+
+function createSubItemId(): string {
+  return `si_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
 
 export function SubscriptionForm({
   open,
@@ -119,8 +164,10 @@ export function SubscriptionForm({
       accountId: '',
       serviceName: '',
       category: '',
+      hasMultipleItems: false,
       billingFrequency: 'Monthly',
       cost: 0,
+      taxRate: 0,
       currency: 'CAD',
       exchangeRateType: 'current',
       nextRenewalDate: format(new Date(), 'yyyy-MM-dd'),
@@ -131,27 +178,64 @@ export function SubscriptionForm({
       sinkingFundId: 'none',
       manageUrl: '',
       notes: '',
+      subItems: [],
     },
   });
 
+  const { fields: subItemFields, append, remove } = useFieldArray({
+    control: form.control,
+    name: 'subItems',
+  });
+
+  const watchedHasMultiple = form.watch('hasMultipleItems');
   const watchedCost = form.watch('cost');
+  const watchedTaxRate = form.watch('taxRate');
   const watchedFrequency = form.watch('billingFrequency');
   const watchedCurrency = form.watch('currency');
   const watchedRateType = form.watch('exchangeRateType');
+  const watchedSubItems = form.watch('subItems');
 
   const previewCosts = useMemo(() => {
-    const costNum = Number(watchedCost) || 0;
+    const taxRateNum = Number(watchedTaxRate) || 0;
+    const subtotalNative = watchedHasMultiple
+      ? (watchedSubItems || [])
+          .filter(si => !si.status || si.status === 'active' || si.status === 'trial')
+          .reduce((sum, si) => sum + (Number(si.cost) || 0), 0)
+      : Number(watchedCost) || 0;
+    const totalWithTaxNative = applyTax(subtotalNative, taxRateNum);
+    const taxAmountNative = Math.max(0, Math.round((totalWithTaxNative - subtotalNative) * 100) / 100);
+
     const item = {
-      cost: costNum,
+      cost: Number(watchedCost) || 0,
+      taxRate: taxRateNum,
       billingFrequency: watchedFrequency as SubscriptionBillingFrequency,
       currency: watchedCurrency as 'CAD' | 'USD',
       exchangeRateType: watchedRateType as 'current' | '5year' | '10year',
+      subItems: watchedHasMultiple
+        ? (watchedSubItems || []).map(si => ({
+            ...si,
+            cost: Number(si.cost) || 0,
+          }))
+        : undefined,
     };
     return {
+      taxRateNum,
+      subtotalNative,
+      taxAmountNative,
+      totalWithTaxNative,
       monthlyCad: getMonthlyCostCad(item, exchangeRate),
       annualCad: getAnnualCostCad(item, exchangeRate),
     };
-  }, [watchedCost, watchedFrequency, watchedCurrency, watchedRateType, exchangeRate]);
+  }, [
+    watchedHasMultiple,
+    watchedCost,
+    watchedTaxRate,
+    watchedFrequency,
+    watchedCurrency,
+    watchedRateType,
+    watchedSubItems,
+    exchangeRate,
+  ]);
 
   const categoryTree = useMemo(() => {
     const buildTree = (parentId: string | null = null): CategoryWithChildren[] => {
@@ -184,6 +268,7 @@ export function SubscriptionForm({
     if (open) {
       if (editingItem) {
         const existingCategory = editingItem.category?.trim() || '';
+        const hasSubs = Array.isArray(editingItem.subItems) && editingItem.subItems.length > 0;
         setIsCustomCategory(
           Boolean(existingCategory) && !SUBSCRIPTION_CATEGORY_PRESETS.includes(existingCategory)
         );
@@ -191,19 +276,38 @@ export function SubscriptionForm({
           accountId: editingItem.accountId || accounts[0]?.id || '',
           serviceName: editingItem.serviceName,
           category: existingCategory,
+          hasMultipleItems: hasSubs,
           billingFrequency: editingItem.billingFrequency,
           cost: editingItem.cost,
+          taxRate: editingItem.taxRate ?? 0,
           currency: editingItem.currency || 'CAD',
           exchangeRateType: editingItem.exchangeRateType || 'current',
-          nextRenewalDate: editingItem.nextRenewalDate ? editingItem.nextRenewalDate.split('T')[0] : format(new Date(), 'yyyy-MM-dd'),
+          nextRenewalDate: editingItem.nextRenewalDate
+            ? editingItem.nextRenewalDate.split('T')[0]
+            : format(new Date(), 'yyyy-MM-dd'),
           status: editingItem.status || 'active',
           autoRenew: editingItem.autoRenew ?? true,
           budgetCategoryId: editingItem.budgetCategoryId || 'none',
           includeInSinkingFund:
-            editingItem.includeInSinkingFund ?? isNonMonthlyFrequency(editingItem.billingFrequency),
+            editingItem.includeInSinkingFund ??
+            (hasSubs
+              ? editingItem.subItems!.some(si => isNonMonthlyFrequency(si.billingFrequency))
+              : isNonMonthlyFrequency(editingItem.billingFrequency)),
           sinkingFundId: editingItem.sinkingFundId || 'none',
           manageUrl: editingItem.manageUrl || '',
           notes: editingItem.notes || '',
+          subItems: hasSubs
+            ? editingItem.subItems!.map(si => ({
+                id: si.id,
+                name: si.name,
+                cost: si.cost,
+                billingFrequency: si.billingFrequency,
+                nextRenewalDate: si.nextRenewalDate ? si.nextRenewalDate.split('T')[0] : format(new Date(), 'yyyy-MM-dd'),
+                status: si.status || 'active',
+                autoRenew: si.autoRenew ?? true,
+                notes: si.notes || '',
+              }))
+            : [],
         });
       } else {
         setIsCustomCategory(false);
@@ -211,8 +315,10 @@ export function SubscriptionForm({
           accountId: accounts[0]?.id || '',
           serviceName: '',
           category: '',
+          hasMultipleItems: false,
           billingFrequency: 'Monthly',
           cost: 0,
+          taxRate: 0,
           currency: 'CAD',
           exchangeRateType: 'current',
           nextRenewalDate: format(new Date(), 'yyyy-MM-dd'),
@@ -223,6 +329,7 @@ export function SubscriptionForm({
           sinkingFundId: 'none',
           manageUrl: '',
           notes: '',
+          subItems: [],
         });
       }
     }
@@ -235,23 +342,102 @@ export function SubscriptionForm({
     }
   };
 
+  const handleToggleMultipleItems = (enabled: boolean) => {
+    form.setValue('hasMultipleItems', enabled);
+    if (enabled && subItemFields.length === 0) {
+      const currentCost = Number(form.getValues('cost')) || 0;
+      const currentFreq = form.getValues('billingFrequency') || 'Annually';
+      const currentDate = form.getValues('nextRenewalDate') || format(new Date(), 'yyyy-MM-dd');
+      const currentAutoRenew = form.getValues('autoRenew') ?? true;
+
+      append({
+        id: createSubItemId(),
+        name: '',
+        cost: currentCost,
+        billingFrequency: currentCost > 0 ? currentFreq : 'Annually',
+        nextRenewalDate: currentDate,
+        status: 'active',
+        autoRenew: currentAutoRenew,
+        notes: '',
+      });
+
+      if (!editingItem) {
+        form.setValue('includeInSinkingFund', true);
+      }
+    }
+  };
+
+  const handleAddSubItem = () => {
+    const lastFreq =
+      watchedSubItems && watchedSubItems.length > 0
+        ? watchedSubItems[watchedSubItems.length - 1].billingFrequency
+        : 'Annually';
+    append({
+      id: createSubItemId(),
+      name: '',
+      cost: 0,
+      billingFrequency: lastFreq,
+      nextRenewalDate: format(new Date(), 'yyyy-MM-dd'),
+      status: 'active',
+      autoRenew: true,
+      notes: '',
+    });
+  };
+
   function onSubmit(values: SubscriptionFormValues) {
+    const cleanedSubItems: SubscriptionSubItem[] = values.hasMultipleItems
+      ? values.subItems.map(si => ({
+          id: si.id || createSubItemId(),
+          name: si.name.trim(),
+          cost: Number(si.cost) || 0,
+          billingFrequency: si.billingFrequency as SubscriptionBillingFrequency,
+          nextRenewalDate: si.nextRenewalDate,
+          status: si.status as SubscriptionStatus,
+          autoRenew: si.autoRenew,
+          notes: si.notes?.trim() || '',
+        }))
+      : [];
+
+    const activeSubs = cleanedSubItems.filter(
+      si => !si.status || si.status === 'active' || si.status === 'trial'
+    );
+    const pool = activeSubs.length > 0 ? activeSubs : cleanedSubItems;
+    const soonestSub = [...pool].sort((a, b) =>
+      a.nextRenewalDate.localeCompare(b.nextRenewalDate)
+    )[0];
+
+    const derivedCost = values.hasMultipleItems
+      ? pool.reduce((sum, si) => sum + si.cost, 0)
+      : values.cost;
+    const derivedDate = values.hasMultipleItems
+      ? soonestSub?.nextRenewalDate || format(new Date(), 'yyyy-MM-dd')
+      : values.nextRenewalDate;
+    const derivedFrequency = values.hasMultipleItems
+      ? soonestSub?.billingFrequency || 'Annually'
+      : (values.billingFrequency as SubscriptionBillingFrequency);
+
     const submissionData: Omit<SubscriptionItem, 'id'> = {
       accountId: values.accountId,
       serviceName: values.serviceName.trim(),
       category: values.category?.trim() || '',
-      billingFrequency: values.billingFrequency as SubscriptionBillingFrequency,
-      cost: values.cost,
+      billingFrequency: derivedFrequency,
+      cost: Math.round(derivedCost * 100) / 100,
+      taxRate: Number(values.taxRate) || 0,
       currency: values.currency,
       exchangeRateType: values.currency === 'USD' ? values.exchangeRateType : 'current',
-      nextRenewalDate: values.nextRenewalDate,
+      nextRenewalDate: derivedDate,
       status: values.status as SubscriptionStatus,
       autoRenew: values.autoRenew,
-      budgetCategoryId: values.budgetCategoryId && values.budgetCategoryId !== 'none' ? values.budgetCategoryId : null,
+      budgetCategoryId:
+        values.budgetCategoryId && values.budgetCategoryId !== 'none'
+          ? values.budgetCategoryId
+          : null,
       includeInSinkingFund: values.includeInSinkingFund,
-      sinkingFundId: values.sinkingFundId && values.sinkingFundId !== 'none' ? values.sinkingFundId : null,
+      sinkingFundId:
+        values.sinkingFundId && values.sinkingFundId !== 'none' ? values.sinkingFundId : null,
       manageUrl: values.manageUrl?.trim() || '',
       notes: values.notes?.trim() || '',
+      subItems: cleanedSubItems,
       type: 'Subscription',
     };
 
@@ -265,87 +451,28 @@ export function SubscriptionForm({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[520px]">
+      <DialogContent className="sm:max-w-[600px]">
         <DialogHeader>
           <DialogTitle>{editingItem ? 'Edit Subscription' : 'Add Subscription'}</DialogTitle>
           <DialogDescription>
             {editingItem
-              ? 'Update billing details, renewal date, or linked accounts.'
-              : 'Track a monthly, quarterly, annual, or multi-year subscription.'}
+              ? 'Update billing details, renewal items, or linked accounts.'
+              : 'Track a single subscription or a biller with multiple sites/plans renewing at different dates.'}
           </DialogDescription>
         </DialogHeader>
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
-            <ScrollArea className="h-[62vh] pr-4 -mr-4">
+            <ScrollArea className="h-[65vh] pr-4 -mr-4">
               <div className="space-y-4 pr-1">
                 <FormField
                   control={form.control}
                   name="serviceName"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Service Name</FormLabel>
+                      <FormLabel>Service / Biller Name</FormLabel>
                       <FormControl>
-                        <Input placeholder="e.g., 1Password, Costco, Apple One" {...field} />
+                        <Input placeholder="e.g., ClouDNS, 1Password, Costco, Apple One" {...field} />
                       </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                <FormField
-                  control={form.control}
-                  name="category"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Category (Optional)</FormLabel>
-                      <Select
-                        value={
-                          isCustomCategory
-                            ? '__custom__'
-                            : field.value && SUBSCRIPTION_CATEGORY_PRESETS.includes(field.value)
-                              ? field.value
-                              : 'none'
-                        }
-                        onValueChange={(val) => {
-                          if (val === '__custom__') {
-                            setIsCustomCategory(true);
-                            if (SUBSCRIPTION_CATEGORY_PRESETS.includes(field.value || '')) {
-                              field.onChange('');
-                            }
-                          } else if (val === 'none') {
-                            setIsCustomCategory(false);
-                            field.onChange('');
-                          } else {
-                            setIsCustomCategory(false);
-                            field.onChange(val);
-                          }
-                        }}
-                      >
-                        <FormControl>
-                          <SelectTrigger>
-                            <SelectValue placeholder="Choose a category..." />
-                          </SelectTrigger>
-                        </FormControl>
-                        <SelectContent>
-                          <SelectItem value="none">None (use Budget Category)</SelectItem>
-                          {SUBSCRIPTION_CATEGORY_PRESETS.map(preset => (
-                            <SelectItem key={preset} value={preset}>
-                              {preset}
-                            </SelectItem>
-                          ))}
-                          <SelectItem value="__custom__">Custom category...</SelectItem>
-                        </SelectContent>
-                      </Select>
-                      {isCustomCategory && (
-                        <FormControl>
-                          <Input
-                            className="mt-2"
-                            placeholder="Enter custom category (e.g., Domains, Pets)"
-                            value={field.value || ''}
-                            onChange={field.onChange}
-                          />
-                        </FormControl>
-                      )}
                       <FormMessage />
                     </FormItem>
                   )}
@@ -354,10 +481,69 @@ export function SubscriptionForm({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <FormField
                     control={form.control}
+                    name="category"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Category (Optional)</FormLabel>
+                        <Select
+                          value={
+                            isCustomCategory
+                              ? '__custom__'
+                              : field.value && SUBSCRIPTION_CATEGORY_PRESETS.includes(field.value)
+                                ? field.value
+                                : 'none'
+                          }
+                          onValueChange={(val) => {
+                            if (val === '__custom__') {
+                              setIsCustomCategory(true);
+                              if (SUBSCRIPTION_CATEGORY_PRESETS.includes(field.value || '')) {
+                                field.onChange('');
+                              }
+                            } else if (val === 'none') {
+                              setIsCustomCategory(false);
+                              field.onChange('');
+                            } else {
+                              setIsCustomCategory(false);
+                              field.onChange(val);
+                            }
+                          }}
+                        >
+                          <FormControl>
+                            <SelectTrigger>
+                              <SelectValue placeholder="Choose a category..." />
+                            </SelectTrigger>
+                          </FormControl>
+                          <SelectContent>
+                            <SelectItem value="none">None (use Budget Category)</SelectItem>
+                            {SUBSCRIPTION_CATEGORY_PRESETS.map(preset => (
+                              <SelectItem key={preset} value={preset}>
+                                {preset}
+                              </SelectItem>
+                            ))}
+                            <SelectItem value="__custom__">Custom category...</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        {isCustomCategory && (
+                          <FormControl>
+                            <Input
+                              className="mt-2"
+                              placeholder="Enter custom category (e.g., Domains)"
+                              value={field.value || ''}
+                              onChange={field.onChange}
+                            />
+                          </FormControl>
+                        )}
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
                     name="status"
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel>Status</FormLabel>
+                        <FormLabel>Biller Status</FormLabel>
                         <Select onValueChange={field.onChange} value={field.value}>
                           <FormControl>
                             <SelectTrigger>
@@ -376,51 +562,35 @@ export function SubscriptionForm({
                       </FormItem>
                     )}
                   />
-
-                  <FormField
-                    control={form.control}
-                    name="billingFrequency"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>Billing Frequency</FormLabel>
-                        <Select
-                          onValueChange={(val) => handleFrequencyChange(val as SubscriptionBillingFrequency)}
-                          value={field.value}
-                        >
-                          <FormControl>
-                            <SelectTrigger>
-                              <SelectValue />
-                            </SelectTrigger>
-                          </FormControl>
-                          <SelectContent>
-                            {BILLING_FREQUENCIES.map(freq => (
-                              <SelectItem key={freq.value} value={freq.value}>
-                                {freq.label}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                  <FormField
-                    control={form.control}
-                    name="cost"
-                    render={({ field }) => (
-                      <FormItem className="col-span-1 sm:col-span-2">
-                        <FormLabel>Cost per Cycle</FormLabel>
-                        <FormControl>
-                          <Input type="number" step="0.01" min="0" {...field} />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
+                {/* Multi-item toggle */}
+                <FormField
+                  control={form.control}
+                  name="hasMultipleItems"
+                  render={({ field }) => (
+                    <FormItem className="flex flex-row items-center justify-between rounded-lg border p-3 bg-muted/20">
+                      <div className="space-y-0.5 pr-3">
+                        <FormLabel className="flex items-center gap-1.5">
+                          <Layers className="h-4 w-4 text-primary" />
+                          Multiple renewals under this biller
+                        </FormLabel>
+                        <FormDescription className="text-xs">
+                          Great for billers like ClouDNS or domain registrars with multiple sites or plans renewing on different dates.
+                        </FormDescription>
+                      </div>
+                      <FormControl>
+                        <Switch
+                          checked={field.value}
+                          onCheckedChange={handleToggleMultipleItems}
+                        />
+                      </FormControl>
+                    </FormItem>
+                  )}
+                />
 
+                {/* Currency, Tax Rate & Exchange Rate (shared for both single and multi-item) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <FormField
                     control={form.control}
                     name="currency"
@@ -442,60 +612,42 @@ export function SubscriptionForm({
                       </FormItem>
                     )}
                   />
-                </div>
 
-                {watchedCurrency === 'USD' && (
                   <FormField
                     control={form.control}
-                    name="exchangeRateType"
+                    name="taxRate"
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel>USD → CAD Exchange Rate</FormLabel>
-                        <Select onValueChange={field.onChange} value={field.value}>
+                        <FormLabel>Tax Rate</FormLabel>
+                        <Select
+                          onValueChange={(val) => field.onChange(Number(val))}
+                          value={String(field.value ?? 0)}
+                        >
                           <FormControl>
                             <SelectTrigger>
                               <SelectValue />
                             </SelectTrigger>
                           </FormControl>
                           <SelectContent>
-                            <SelectItem value="current">Current Rate ({exchangeRate.toFixed(4)})</SelectItem>
-                            <SelectItem value="5year">5-Year Avg (1.3344)</SelectItem>
-                            <SelectItem value="10year">10-Year Avg (1.3260)</SelectItem>
+                            {SUBSCRIPTION_TAX_RATES.map(rate => (
+                              <SelectItem key={rate.value} value={String(rate.value)}>
+                                {rate.label}
+                              </SelectItem>
+                            ))}
                           </SelectContent>
                         </Select>
                         <FormMessage />
                       </FormItem>
                     )}
                   />
-                )}
-
-                <div className="rounded-md bg-secondary/50 px-3 py-2 text-xs flex items-center justify-between">
-                  <span className="text-muted-foreground">Estimated CAD impact:</span>
-                  <span className="font-medium">
-                    {formatCad(previewCosts.monthlyCad)}/mo · {formatCad(previewCosts.annualCad)}/yr
-                  </span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <FormField
                     control={form.control}
-                    name="nextRenewalDate"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>Next Renewal Date</FormLabel>
-                        <FormControl>
-                          <Input type="date" {...field} />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-
-                  <FormField
-                    control={form.control}
                     name="accountId"
                     render={({ field }) => (
-                      <FormItem>
+                      <FormItem className={watchedCurrency === 'USD' ? '' : 'sm:col-span-2'}>
                         <FormLabel>Payment Account / Card</FormLabel>
                         <Select onValueChange={field.onChange} value={field.value} disabled={isLoadingAccounts}>
                           <FormControl>
@@ -515,6 +667,294 @@ export function SubscriptionForm({
                       </FormItem>
                     )}
                   />
+
+                  {watchedCurrency === 'USD' && (
+                    <FormField
+                      control={form.control}
+                      name="exchangeRateType"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>USD → CAD Rate</FormLabel>
+                          <Select onValueChange={field.onChange} value={field.value}>
+                            <FormControl>
+                              <SelectTrigger>
+                                <SelectValue />
+                              </SelectTrigger>
+                            </FormControl>
+                            <SelectContent>
+                              <SelectItem value="current">Current ({exchangeRate.toFixed(4)})</SelectItem>
+                              <SelectItem value="5year">5-Year Avg (1.3344)</SelectItem>
+                              <SelectItem value="10year">10-Year Avg (1.3260)</SelectItem>
+                            </SelectContent>
+                          </Select>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  )}
+                </div>
+
+                {!watchedHasMultiple ? (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <FormField
+                        control={form.control}
+                        name="billingFrequency"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Billing Frequency</FormLabel>
+                            <Select
+                              onValueChange={(val) =>
+                                handleFrequencyChange(val as SubscriptionBillingFrequency)
+                              }
+                              value={field.value}
+                            >
+                              <FormControl>
+                                <SelectTrigger>
+                                  <SelectValue />
+                                </SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                {BILLING_FREQUENCIES.map(freq => (
+                                  <SelectItem key={freq.value} value={freq.value}>
+                                    {freq.shortLabel}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={form.control}
+                        name="cost"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Cost ({watchedCurrency})</FormLabel>
+                            <FormControl>
+                              <Input type="number" step="0.01" min="0" {...field} />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={form.control}
+                        name="nextRenewalDate"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Next Renewal</FormLabel>
+                            <FormControl>
+                              <Input type="date" {...field} />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <div className="space-y-3 rounded-lg border p-3 bg-card">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h4 className="text-sm font-semibold">
+                          Renewal Items ({subItemFields.length})
+                        </h4>
+                        <p className="text-xs text-muted-foreground">
+                          Add each domain, site, or plan billed by this provider.
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-8 text-xs"
+                        onClick={handleAddSubItem}
+                      >
+                        <PlusCircle className="h-3.5 w-3.5 mr-1.5" />
+                        Add Item
+                      </Button>
+                    </div>
+
+                    {subItemFields.length === 0 ? (
+                      <p className="text-xs text-muted-foreground text-center py-3">
+                        Click &ldquo;Add Item&rdquo; to add your first renewal date.
+                      </p>
+                    ) : (
+                      <div className="space-y-3">
+                        {subItemFields.map((field, index) => (
+                          <div
+                            key={field.id}
+                            className="rounded-md border p-3 space-y-2.5 bg-muted/20"
+                          >
+                            <div className="flex items-start gap-2">
+                              <FormField
+                                control={form.control}
+                                name={`subItems.${index}.name`}
+                                render={({ field: f }) => (
+                                  <FormItem className="flex-1">
+                                    <FormLabel className="text-xs">Site / Plan Name</FormLabel>
+                                    <FormControl>
+                                      <Input
+                                        className="h-8 text-sm"
+                                        placeholder="e.g., example.com or Premium DNS"
+                                        {...f}
+                                      />
+                                    </FormControl>
+                                    <FormMessage />
+                                  </FormItem>
+                                )}
+                              />
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 mt-6 text-muted-foreground hover:text-destructive shrink-0"
+                                title="Remove item"
+                                onClick={() => remove(index)}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            </div>
+
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                              <FormField
+                                control={form.control}
+                                name={`subItems.${index}.cost`}
+                                render={({ field: f }) => (
+                                  <FormItem>
+                                    <FormLabel className="text-xs">Cost ({watchedCurrency})</FormLabel>
+                                    <FormControl>
+                                      <Input
+                                        className="h-8 text-sm"
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        {...f}
+                                      />
+                                    </FormControl>
+                                    {previewCosts.taxRateNum > 0 && Number(f.value) > 0 && (
+                                      <p className="text-[11px] text-muted-foreground">
+                                        With {previewCosts.taxRateNum}% tax:{' '}
+                                        <span className="font-medium text-foreground">
+                                          {formatCurrency(applyTax(Number(f.value), previewCosts.taxRateNum), watchedCurrency)}
+                                        </span>
+                                      </p>
+                                    )}
+                                    <FormMessage />
+                                  </FormItem>
+                                )}
+                              />
+
+                              <FormField
+                                control={form.control}
+                                name={`subItems.${index}.billingFrequency`}
+                                render={({ field: f }) => (
+                                  <FormItem>
+                                    <FormLabel className="text-xs">Frequency</FormLabel>
+                                    <Select onValueChange={f.onChange} value={f.value}>
+                                      <FormControl>
+                                        <SelectTrigger className="h-8 text-xs">
+                                          <SelectValue />
+                                        </SelectTrigger>
+                                      </FormControl>
+                                      <SelectContent>
+                                        {BILLING_FREQUENCIES.map(freq => (
+                                          <SelectItem key={freq.value} value={freq.value}>
+                                            {freq.shortLabel}
+                                          </SelectItem>
+                                        ))}
+                                      </SelectContent>
+                                    </Select>
+                                    <FormMessage />
+                                  </FormItem>
+                                )}
+                              />
+
+                              <FormField
+                                control={form.control}
+                                name={`subItems.${index}.nextRenewalDate`}
+                                render={({ field: f }) => (
+                                  <FormItem className="col-span-2 sm:col-span-1">
+                                    <FormLabel className="text-xs">Next Renewal</FormLabel>
+                                    <FormControl>
+                                      <Input className="h-8 text-xs" type="date" {...f} />
+                                    </FormControl>
+                                    <FormMessage />
+                                  </FormItem>
+                                )}
+                              />
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                              <FormField
+                                control={form.control}
+                                name={`subItems.${index}.status`}
+                                render={({ field: f }) => (
+                                  <FormItem className="flex items-center gap-2 space-y-0">
+                                    <FormLabel className="text-xs text-muted-foreground">Status:</FormLabel>
+                                    <Select onValueChange={f.onChange} value={f.value}>
+                                      <FormControl>
+                                        <SelectTrigger className="h-7 w-[110px] text-xs">
+                                          <SelectValue />
+                                        </SelectTrigger>
+                                      </FormControl>
+                                      <SelectContent>
+                                        {SUBSCRIPTION_STATUSES.map(s => (
+                                          <SelectItem key={s.value} value={s.value}>
+                                            {s.label}
+                                          </SelectItem>
+                                        ))}
+                                      </SelectContent>
+                                    </Select>
+                                  </FormItem>
+                                )}
+                              />
+
+                              <FormField
+                                control={form.control}
+                                name={`subItems.${index}.autoRenew`}
+                                render={({ field: f }) => (
+                                  <FormItem className="flex items-center gap-2 space-y-0">
+                                    <FormLabel className="text-xs text-muted-foreground">Auto-renew</FormLabel>
+                                    <FormControl>
+                                      <Switch checked={f.value} onCheckedChange={f.onChange} />
+                                    </FormControl>
+                                  </FormItem>
+                                )}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <FormMessage>{form.formState.errors.subItems?.message}</FormMessage>
+                  </div>
+                )}
+
+                <div className="rounded-md bg-secondary/50 px-3 py-2.5 text-xs space-y-1.5">
+                  {previewCosts.taxRateNum > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-border/60">
+                      <span className="text-muted-foreground">
+                        Subtotal {formatCurrency(previewCosts.subtotalNative, watchedCurrency)} + {previewCosts.taxRateNum}% tax ({formatCurrency(previewCosts.taxAmountNative, watchedCurrency)})
+                      </span>
+                      <span className="font-semibold text-sm text-foreground">
+                        Total: {formatCurrency(previewCosts.totalWithTaxNative, watchedCurrency)}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">
+                      {watchedHasMultiple ? 'Combined CAD impact' : 'Estimated CAD impact'}
+                      {previewCosts.taxRateNum > 0 ? ` (incl. ${previewCosts.taxRateNum}% tax)` : ''}:
+                    </span>
+                    <span className="font-medium">
+                      {formatCad(previewCosts.monthlyCad)}/mo · {formatCad(previewCosts.annualCad)}/yr
+                    </span>
+                  </div>
                 </div>
 
                 <FormField
@@ -542,23 +982,25 @@ export function SubscriptionForm({
                   )}
                 />
 
-                <FormField
-                  control={form.control}
-                  name="autoRenew"
-                  render={({ field }) => (
-                    <FormItem className="flex flex-row items-center justify-between rounded-lg border p-3">
-                      <div className="space-y-0.5">
-                        <FormLabel>Auto-Renew Enabled</FormLabel>
-                        <FormDescription className="text-xs">
-                          Turn off if this subscription requires manual renewal or is set to cancel at period end.
-                        </FormDescription>
-                      </div>
-                      <FormControl>
-                        <Switch checked={field.value} onCheckedChange={field.onChange} />
-                      </FormControl>
-                    </FormItem>
-                  )}
-                />
+                {!watchedHasMultiple && (
+                  <FormField
+                    control={form.control}
+                    name="autoRenew"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-3">
+                        <div className="space-y-0.5">
+                          <FormLabel>Auto-Renew Enabled</FormLabel>
+                          <FormDescription className="text-xs">
+                            Turn off if this subscription requires manual renewal or is set to cancel at period end.
+                          </FormDescription>
+                        </div>
+                        <FormControl>
+                          <Switch checked={field.value} onCheckedChange={field.onChange} />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+                )}
 
                 <FormField
                   control={form.control}

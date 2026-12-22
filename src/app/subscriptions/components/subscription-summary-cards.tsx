@@ -7,12 +7,13 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   formatCad,
   getAnnualCostCad,
-  getCostInCad,
   getDaysUntilRenewal,
   getEffectiveStatus,
   getMonthlyCostCad,
+  getNonMonthlyAnnualCostCad,
+  getRenewalUnits,
+  hasNonMonthlyBilling,
   isBillableSubscription,
-  isNonMonthlyFrequency,
 } from '../lib/subscription-utils';
 
 interface SubscriptionSummaryCardsProps {
@@ -50,12 +51,9 @@ export function SubscriptionSummaryCards({
       const aCad = getAnnualCostCad(sub, exchangeRate);
       monthlyTotalCad += mCad;
       annualTotalCad += aCad;
+      nonMonthlyAnnualCad += getNonMonthlyAnnualCostCad(sub, exchangeRate);
 
-      const isIrregular = isNonMonthlyFrequency(sub.billingFrequency);
-      if (isIrregular) {
-        nonMonthlyAnnualCad += aCad;
-      }
-
+      const isIrregular = hasNonMonthlyBilling(sub);
       const needsSetAside = sub.includeInSinkingFund ?? isIrregular;
       if (needsSetAside) {
         setAsideMonthlyCad += mCad;
@@ -65,15 +63,18 @@ export function SubscriptionSummaryCards({
         }
       }
 
-      const days = getDaysUntilRenewal(sub.nextRenewalDate);
-      if (days !== null) {
-        if (days < 0) {
-          overdueCount++;
-          due30DaysCount++;
-          due30DaysCad += getCostInCad(sub, exchangeRate);
-        } else if (days <= 30) {
-          due30DaysCount++;
-          due30DaysCad += getCostInCad(sub, exchangeRate);
+      const units = getRenewalUnits(sub, exchangeRate, true);
+      for (const unit of units) {
+        const days = getDaysUntilRenewal(unit.nextRenewalDate);
+        if (days !== null) {
+          if (days < 0) {
+            overdueCount++;
+            due30DaysCount++;
+            due30DaysCad += unit.costCad;
+          } else if (days <= 30) {
+            due30DaysCount++;
+            due30DaysCad += unit.costCad;
+          }
         }
       }
     }
@@ -138,9 +139,12 @@ export function SubscriptionSummaryCards({
           <PiggyBank className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
         </CardHeader>
         <CardContent>
-          <div className="text-2xl font-bold">{formatCad(stats.setAsideMonthlyCad)}<span className="text-sm font-normal text-muted-foreground">/mo</span></div>
+          <div className="text-2xl font-bold">
+            {formatCad(stats.setAsideMonthlyCad)}
+            <span className="text-sm font-normal text-muted-foreground">/mo</span>
+          </div>
           <p className="text-xs text-muted-foreground mt-1">
-            {stats.setAsideCount} irregular {stats.setAsideCount === 1 ? 'plan' : 'plans'} · {stats.linkedSetAsideCount} linked to fund
+            {stats.setAsideCount} irregular {stats.setAsideCount === 1 ? 'biller' : 'billers'} · {stats.linkedSetAsideCount} linked to fund
           </p>
         </CardContent>
       </Card>

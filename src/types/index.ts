@@ -43,7 +43,7 @@ export interface Task {
 export type DebtType = 'Credit Card' | 'Loan' | 'Line of Credit';
 
 export interface Debt {
-  id:string;
+  id: string;
   name: string;
   order: number;
   interestRate: number;
@@ -108,21 +108,21 @@ export interface BudgetItem {
 }
 
 export interface Category {
-    id: string;
-    name: string;
-    parentId?: string | null;
-    paymentMethod?: string | null;
+  id: string;
+  name: string;
+  parentId?: string | null;
+  paymentMethod?: string | null;
 }
 
 export type AccountType = 'Chequing' | 'Savings' | 'Credit' | 'Gift Card' | 'IOU';
 
 export interface AccountDetails {
-    id: string;
-    name: string;
-    type: AccountType;
-    balance?: number;
-    linkedDebtId?: string | null;
-    isCalculated?: boolean;
+  id: string;
+  name: string;
+  type: AccountType;
+  balance?: number;
+  linkedDebtId?: string | null;
+  isCalculated?: boolean;
 }
 
 export type UploadableFile = {
@@ -156,8 +156,8 @@ export interface Expense extends BaseExpense {
 }
 
 export interface Honorarium extends BaseExpense {
-    type: 'Honorarium';
-    amount: number;
+  type: 'Honorarium';
+  amount: number;
 }
 
 export type TripType = 'One-Way' | 'Return';
@@ -220,14 +220,14 @@ export interface AccountLedgerItem {
 export type AutoShipFrequency = 'Monthly' | 'Every 2 Months' | 'Every 3 Months' | 'Every 4 Months' | 'Every 6 Months';
 
 export interface AutoShipItem {
-    id: string;
-    accountId: string;
-    item: string;
-    nextShipmentDate: string; // ISO string
-    frequency: AutoShipFrequency;
-    estimatedCost: number;
-    type: 'Auto-Shipment'; // To distinguish for dialog
-    budgetCategoryId?: string;
+  id: string;
+  accountId: string;
+  item: string;
+  nextShipmentDate: string; // ISO string
+  frequency: AutoShipFrequency;
+  estimatedCost: number;
+  type: 'Auto-Shipment'; // To distinguish for dialog
+  budgetCategoryId?: string;
 }
 
 export type SubscriptionBillingFrequency =
@@ -241,6 +241,18 @@ export type SubscriptionBillingFrequency =
 
 export type SubscriptionStatus = 'active' | 'trial' | 'paused' | 'cancelled';
 
+export interface SubscriptionSubItem {
+  id: string;
+  name: string;
+  cost: number;
+  billingFrequency: SubscriptionBillingFrequency;
+  nextRenewalDate: string; // Local date string 'yyyy-MM-dd'
+  status?: SubscriptionStatus;
+  autoRenew?: boolean;
+  notes?: string;
+  lastRenewedAt?: string | null;
+}
+
 export interface SubscriptionItem {
   id: string;
   accountId: string;
@@ -248,6 +260,7 @@ export interface SubscriptionItem {
   category?: string;
   billingFrequency: SubscriptionBillingFrequency;
   cost: number;
+  taxRate?: number; // 0, 5, 8, or 13 (%)
   currency?: 'CAD' | 'USD';
   exchangeRateType?: 'current' | '5year' | '10year';
   nextRenewalDate: string; // Local date string 'yyyy-MM-dd'
@@ -260,6 +273,7 @@ export interface SubscriptionItem {
   manageUrl?: string;
   notes?: string;
   lastRenewedAt?: string | null;
+  subItems?: SubscriptionSubItem[];
 }
 
 export interface LinkGroup {
@@ -313,43 +327,43 @@ export interface BudgetSubItem {
 }
 
 export interface MonthlyBudgetItem {
-    id: string;
-    categoryId: string;
-    budgeted: number;
-    month: string; // YYYY-MM
-    breakdown?: BudgetSubItem[];
+  id: string;
+  categoryId: string;
+  budgeted: number;
+  month: string; // YYYY-MM
+  breakdown?: BudgetSubItem[];
 }
 
 export interface TransactionSplit {
-    id: string; // A unique ID for the split itself
-    type: 'expense' | 'transfer' | 'income';
-    amount: number;
-    
-    // An expense against a category
-    categoryId?: string;
-    budgetItemName?: string;
-    
-    // A transfer to another account
-    destinationAccountId?: string;
+  id: string; // A unique ID for the split itself
+  type: 'expense' | 'transfer' | 'income';
+  amount: number;
 
-    // Sinking fund association
-    sinkingFundId?: string;
+  // An expense against a category
+  categoryId?: string;
+  budgetItemName?: string;
+
+  // A transfer to another account
+  destinationAccountId?: string;
+
+  // Sinking fund association
+  sinkingFundId?: string;
 }
 
 export interface Transaction {
-    id: string;
-    description: string;
-    payee?: string;
-    amount: number; // The total amount of the transaction
-    date: string; // ISO string
-    sourceAccountId?: string; // The account the money came from
-    paidById?: string; // Used when another person pays (IOU)
-    splits: TransactionSplit[];
+  id: string;
+  description: string;
+  payee?: string;
+  amount: number; // The total amount of the transaction
+  date: string; // ISO string
+  sourceAccountId?: string; // The account the money came from
+  paidById?: string; // Used when another person pays (IOU)
+  splits: TransactionSplit[];
 }
 
 
 export interface Income {
-    id: string; // Will be the month string 'YYYY-MM'
-    month: string;
-    amount: number;
+  id: string; // Will be the month string 'YYYY-MM'
+  month: string;
+  amount: number;
 }

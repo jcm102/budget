@@ -1,15 +1,22 @@
 import { addDays, format } from 'date-fns';
-import type { SubscriptionBillingFrequency, SubscriptionItem } from '@/types';
+import type {
+  SubscriptionBillingFrequency,
+  SubscriptionItem,
+  SubscriptionSubItem,
+} from '@/types';
 import {
+  applyTax,
   formatCad,
   formatCurrency,
   getCostInCad,
   getEffectiveStatus,
   getFrequencyShortLabel,
+  getRenewalUnits,
+  getSubItemCostCad,
   getSubscriptionCategoryLabel,
-  isBillableSubscription,
   isNonMonthlyFrequency,
   parseLocalDate,
+  type EffectiveRenewalUnit,
 } from '@/app/subscriptions/lib/subscription-utils';
 
 export function getRRuleForFrequency(frequency: SubscriptionBillingFrequency): string {
@@ -43,7 +50,6 @@ function escapeIcsText(value: string): string {
     .replace(/,/g, '\\,');
 }
 
-// RFC 5545 Section 3.1: fold lines longer than 75 octets with CRLF + single space
 function foldIcsLine(line: string): string {
   const maxBytes = 75;
   if (line.length <= maxBytes) return line;
@@ -83,49 +89,49 @@ function formatUtcTimestamp(date: Date): string {
   );
 }
 
-function buildEventSummary(sub: SubscriptionItem, exchangeRate: number): string {
-  const status = getEffectiveStatus(sub);
-  const costCad = getCostInCad(sub, exchangeRate);
+function buildUnitSummary(unit: EffectiveRenewalUnit): string {
   const costText =
-    sub.currency === 'USD'
-      ? `${formatCurrency(sub.cost, 'USD')} (≈ ${formatCad(costCad)} CAD)`
-      : `${formatCad(sub.cost)} CAD`;
+    unit.currency === 'USD'
+      ? `${formatCurrency(unit.cost, 'USD')} (≈ ${formatCad(unit.costCad)} CAD)`
+      : `${formatCad(unit.cost)} CAD`;
 
-  const prefix = status === 'trial' ? 'Trial Ends' : 'Renewal';
-  return `${prefix}: ${sub.serviceName} (${costText})`;
+  const prefix = unit.status === 'trial' ? 'Trial Ends' : 'Renewal';
+  return `${prefix}: ${unit.displayName} (${costText})`;
 }
 
-function buildEventDescription(
-  sub: SubscriptionItem,
+function buildUnitDescription(
+  unit: EffectiveRenewalUnit,
   accountMap: Record<string, string>,
-  budgetCategoryMap: Record<string, string>,
-  exchangeRate: number
+  budgetCategoryMap: Record<string, string>
 ): string {
   const lines: string[] = [];
-  const costCad = getCostInCad(sub, exchangeRate);
+  const sub = unit.parent;
   const categoryLabel = getSubscriptionCategoryLabel(sub, budgetCategoryMap);
   const accountName = accountMap[sub.accountId] || 'Unassigned';
 
-  lines.push(`Service: ${sub.serviceName}`);
-  lines.push(`Billing Frequency: ${getFrequencyShortLabel(sub.billingFrequency)}`);
-  if (sub.currency === 'USD') {
-    lines.push(`Cost: ${formatCurrency(sub.cost, 'USD')} (≈ ${formatCad(costCad)} CAD)`);
+  lines.push(`Biller: ${sub.serviceName}`);
+  if (unit.subItem) {
+    lines.push(`Item: ${unit.subItem.name}`);
+  }
+  lines.push(`Billing Frequency: ${getFrequencyShortLabel(unit.billingFrequency)}`);
+  if (unit.currency === 'USD') {
+    lines.push(`Cost: ${formatCurrency(unit.cost, 'USD')} (≈ ${formatCad(unit.costCad)} CAD)`);
   } else {
-    lines.push(`Cost: ${formatCad(sub.cost)} CAD`);
+    lines.push(`Cost: ${formatCad(unit.cost)} CAD`);
   }
   lines.push(`Payment Account: ${accountName}`);
   if (categoryLabel !== 'Uncategorized') {
     lines.push(`Category: ${categoryLabel}`);
   }
-  lines.push(`Auto-Renew: ${sub.autoRenew === false ? 'Manual renewal' : 'Enabled'}`);
-  if (sub.status === 'trial') {
+  lines.push(`Auto-Renew: ${unit.autoRenew === false ? 'Manual renewal' : 'Enabled'}`);
+  if (unit.status === 'trial') {
     lines.push('Status: Free Trial');
   }
   if (sub.manageUrl) {
     lines.push(`Manage / Cancel: ${sub.manageUrl}`);
   }
-  if (sub.notes) {
-    lines.push(`Notes: ${sub.notes}`);
+  if (unit.notes) {
+    lines.push(`Notes: ${unit.notes}`);
   }
 
   return lines.join('\n');
@@ -163,58 +169,62 @@ export function generateSubscriptionsIcs({
     'X-PUBLISHED-TTL:PT12H',
   ];
 
-  const billableSubs = subscriptions.filter(
-    sub => isBillableSubscription(sub) && Boolean(sub.nextRenewalDate)
-  );
+  for (const sub of subscriptions) {
+    const units = getRenewalUnits(sub, exchangeRate, true);
 
-  for (const sub of billableSubs) {
-    const startDate = parseLocalDate(sub.nextRenewalDate);
-    const endDate = addDays(startDate, 1);
-    const dtStart = format(startDate, 'yyyyMMdd');
-    const dtEnd = format(endDate, 'yyyyMMdd');
-    const rrule = getRRuleForFrequency(sub.billingFrequency);
-    const summary = buildEventSummary(sub, exchangeRate);
-    const description = buildEventDescription(sub, accountMap, budgetCategoryMap, exchangeRate);
-    const categoryLabel = getSubscriptionCategoryLabel(sub, budgetCategoryMap);
+    for (const unit of units) {
+      if (!unit.nextRenewalDate) continue;
 
-    const isIrregular = isNonMonthlyFrequency(sub.billingFrequency);
-    const primaryReminderDays = isIrregular ? reminderDaysIrregular : reminderDaysMonthly;
+      const startDate = parseLocalDate(unit.nextRenewalDate);
+      const endDate = addDays(startDate, 1);
+      const dtStart = format(startDate, 'yyyyMMdd');
+      const dtEnd = format(endDate, 'yyyyMMdd');
+      const rrule = getRRuleForFrequency(unit.billingFrequency);
+      const summary = buildUnitSummary(unit);
+      const description = buildUnitDescription(unit, accountMap, budgetCategoryMap);
+      const categoryLabel = getSubscriptionCategoryLabel(sub, budgetCategoryMap);
 
-    lines.push('BEGIN:VEVENT');
-    lines.push(`UID:sub-${sub.id}@tasktrack-budget`);
-    lines.push(`DTSTAMP:${dtStamp}`);
-    lines.push(`DTSTART;VALUE=DATE:${dtStart}`);
-    lines.push(`DTEND;VALUE=DATE:${dtEnd}`);
-    lines.push(`RRULE:${rrule}`);
-    lines.push(`SUMMARY:${escapeIcsText(summary)}`);
-    lines.push(`DESCRIPTION:${escapeIcsText(description)}`);
-    if (categoryLabel !== 'Uncategorized') {
-      lines.push(`CATEGORIES:${escapeIcsText(categoryLabel)}`);
+      const isIrregular = isNonMonthlyFrequency(unit.billingFrequency);
+      const primaryReminderDays = isIrregular ? reminderDaysIrregular : reminderDaysMonthly;
+      const uid = unit.subItem
+        ? `sub-${sub.id}-${unit.subItem.id}@tasktrack-budget`
+        : `sub-${sub.id}@tasktrack-budget`;
+
+      lines.push('BEGIN:VEVENT');
+      lines.push(`UID:${uid}`);
+      lines.push(`DTSTAMP:${dtStamp}`);
+      lines.push(`DTSTART;VALUE=DATE:${dtStart}`);
+      lines.push(`DTEND;VALUE=DATE:${dtEnd}`);
+      lines.push(`RRULE:${rrule}`);
+      lines.push(`SUMMARY:${escapeIcsText(summary)}`);
+      lines.push(`DESCRIPTION:${escapeIcsText(description)}`);
+      if (categoryLabel !== 'Uncategorized') {
+        lines.push(`CATEGORIES:${escapeIcsText(categoryLabel)}`);
+      }
+      if (sub.manageUrl) {
+        lines.push(`URL:${sub.manageUrl}`);
+      }
+      lines.push('TRANSP:TRANSPARENT');
+      lines.push('STATUS:CONFIRMED');
+
+      if (primaryReminderDays > 0) {
+        lines.push('BEGIN:VALARM');
+        lines.push('ACTION:DISPLAY');
+        lines.push(`TRIGGER:-P${primaryReminderDays}D`);
+        lines.push(`DESCRIPTION:${escapeIcsText(`${unit.displayName} renews in ${primaryReminderDays} ${primaryReminderDays === 1 ? 'day' : 'days'}`)}`);
+        lines.push('END:VALARM');
+      }
+
+      if (isIrregular && primaryReminderDays > 1) {
+        lines.push('BEGIN:VALARM');
+        lines.push('ACTION:DISPLAY');
+        lines.push('TRIGGER:-P1D');
+        lines.push(`DESCRIPTION:${escapeIcsText(`${unit.displayName} renews tomorrow`)}`);
+        lines.push('END:VALARM');
+      }
+
+      lines.push('END:VEVENT');
     }
-    if (sub.manageUrl) {
-      lines.push(`URL:${sub.manageUrl}`);
-    }
-    lines.push('TRANSP:TRANSPARENT');
-    lines.push('STATUS:CONFIRMED');
-
-    if (primaryReminderDays > 0) {
-      lines.push('BEGIN:VALARM');
-      lines.push('ACTION:DISPLAY');
-      lines.push(`TRIGGER:-P${primaryReminderDays}D`);
-      lines.push(`DESCRIPTION:${escapeIcsText(`${sub.serviceName} renews in ${primaryReminderDays} ${primaryReminderDays === 1 ? 'day' : 'days'}`)}`);
-      lines.push('END:VALARM');
-    }
-
-    // Add a second 1-day reminder for irregular subscriptions when primary reminder is > 1 day
-    if (isIrregular && primaryReminderDays > 1) {
-      lines.push('BEGIN:VALARM');
-      lines.push('ACTION:DISPLAY');
-      lines.push('TRIGGER:-P1D');
-      lines.push(`DESCRIPTION:${escapeIcsText(`${sub.serviceName} renews tomorrow`)}`);
-      lines.push('END:VALARM');
-    }
-
-    lines.push('END:VEVENT');
   }
 
   lines.push('END:VCALENDAR');
@@ -226,14 +236,44 @@ export function buildGoogleCalendarUrl(
   sub: SubscriptionItem,
   accountMap: Record<string, string>,
   budgetCategoryMap: Record<string, string>,
-  exchangeRate: number
+  exchangeRate: number,
+  subItem?: SubscriptionSubItem
 ): string {
-  const startDate = parseLocalDate(sub.nextRenewalDate);
+  const unit: EffectiveRenewalUnit = subItem
+    ? {
+        unitId: `${sub.id}:${subItem.id}`,
+        parent: sub,
+        subItem,
+        displayName: `${sub.serviceName} — ${subItem.name}`,
+        cost: applyTax(subItem.cost, sub.taxRate),
+        costCad: getSubItemCostCad(sub, subItem, exchangeRate),
+        currency: sub.currency || 'CAD',
+        billingFrequency: subItem.billingFrequency,
+        nextRenewalDate: subItem.nextRenewalDate,
+        status: getEffectiveStatus(subItem),
+        autoRenew: subItem.autoRenew ?? sub.autoRenew ?? true,
+        notes: subItem.notes || sub.notes,
+      }
+    : {
+        unitId: sub.id,
+        parent: sub,
+        displayName: sub.serviceName,
+        cost: applyTax(sub.cost, sub.taxRate),
+        costCad: getCostInCad(sub, exchangeRate),
+        currency: sub.currency || 'CAD',
+        billingFrequency: sub.billingFrequency,
+        nextRenewalDate: sub.nextRenewalDate,
+        status: getEffectiveStatus(sub),
+        autoRenew: sub.autoRenew ?? true,
+        notes: sub.notes,
+      };
+
+  const startDate = parseLocalDate(unit.nextRenewalDate);
   const endDate = addDays(startDate, 1);
   const dates = `${format(startDate, 'yyyyMMdd')}/${format(endDate, 'yyyyMMdd')}`;
-  const text = buildEventSummary(sub, exchangeRate);
-  const details = buildEventDescription(sub, accountMap, budgetCategoryMap, exchangeRate);
-  const recur = `RRULE:${getRRuleForFrequency(sub.billingFrequency)}`;
+  const text = buildUnitSummary(unit);
+  const details = buildUnitDescription(unit, accountMap, budgetCategoryMap);
+  const recur = `RRULE:${getRRuleForFrequency(unit.billingFrequency)}`;
 
   const params = new URLSearchParams({
     action: 'TEMPLATE',

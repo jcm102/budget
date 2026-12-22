@@ -28,6 +28,7 @@ import { useSinkingFundCategories } from '@/hooks/use-sinking-fund-categories';
 import { useToast } from '@/hooks/use-toast';
 import * as SavingsService from '@/services/savings-service';
 import {
+  applyTax,
   formatCurrency,
   mapFrequencyToSavingsRecurrence,
 } from '../lib/subscription-utils';
@@ -118,7 +119,7 @@ export function LinkSinkingFundDialog({
         exchangeRateType: subscription.exchangeRateType || 'current',
         goal: null,
         isCustomGoal: false,
-        totalCost: subscription.cost,
+        totalCost: applyTax(subscription.cost, subscription.taxRate),
         dueDate: subscription.nextRenewalDate || null,
         recurrence: mapFrequencyToSavingsRecurrence(subscription.billingFrequency),
         categoryId: newFundCategoryId !== 'none' ? newFundCategoryId : null,
@@ -155,7 +156,7 @@ export function LinkSinkingFundDialog({
             Link Sinking Fund
           </DialogTitle>
           <DialogDescription>
-            Connect <strong>{subscription.serviceName}</strong> ({formatCurrency(subscription.cost, subscription.currency || 'CAD')} / {subscription.billingFrequency}) to a Sinking Fund to track your reserve progress.
+            Connect <strong>{subscription.serviceName}</strong> ({formatCurrency(applyTax(subscription.cost, subscription.taxRate), subscription.currency || 'CAD')} / {subscription.billingFrequency}) to a Sinking Fund to track your reserve progress.
           </DialogDescription>
         </DialogHeader>
 
@@ -284,7 +285,8 @@ export function LinkSinkingFundDialog({
 
               <div className="rounded-md bg-secondary/50 p-3 text-xs space-y-1 text-muted-foreground">
                 <div>
-                  Target goal: <strong className="text-foreground">{formatCurrency(subscription.cost, subscription.currency || 'CAD')}</strong>
+                  Target goal: <strong className="text-foreground">{formatCurrency(applyTax(subscription.cost, subscription.taxRate), subscription.currency || 'CAD')}</strong>
+                  {subscription.taxRate ? ` (incl. ${subscription.taxRate}% tax)` : ''}
                 </div>
                 <div>
                   Due date: <strong className="text-foreground">{subscription.nextRenewalDate}</strong> · Recurrence: <strong className="text-foreground">{mapFrequencyToSavingsRecurrence(subscription.billingFrequency)}</strong>

@@ -67,13 +67,16 @@ export function useSubscriptions() {
     }
   }, [toast, fetchSubscriptions]);
 
-  const markRenewed = useCallback(async (item: SubscriptionItem) => {
+  const markRenewed = useCallback(async (item: SubscriptionItem, subItemId?: string) => {
     try {
-      const result = await SubscriptionService.renewSubscription(item.id);
+      const result = await SubscriptionService.renewSubscription(item.id, subItemId);
       await fetchSubscriptions();
+      const targetName = result.subItemName
+        ? `${item.serviceName} — ${result.subItemName}`
+        : item.serviceName;
       toast({
         title: 'Marked as renewed',
-        description: `${item.serviceName} next renewal advanced to ${result.nextRenewalDate}.`,
+        description: `${targetName} next renewal advanced to ${result.nextRenewalDate}.`,
       });
     } catch (error) {
       console.error('Failed to renew subscription:', error);

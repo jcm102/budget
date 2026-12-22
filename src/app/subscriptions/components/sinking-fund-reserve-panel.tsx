@@ -20,14 +20,17 @@ import {
 } from '@/components/ui/table';
 import { getExchangeRateForItem } from '@/app/savings/hooks/use-savings';
 import {
+  applyTax,
   formatCad,
   formatCurrency,
   getCostInCad,
   getFrequencyShortLabel,
   getMonthlyCostCad,
   getMonthsUntilRenewal,
+  getNextRenewalDateForSubscription,
+  hasNonMonthlyBilling,
+  hasSubItems,
   isBillableSubscription,
-  isNonMonthlyFrequency,
   parseLocalDate,
 } from '../lib/subscription-utils';
 
@@ -49,11 +52,12 @@ export function SinkingFundReservePanel({
   const reserveItems = useMemo(() => {
     return subscriptions
       .filter(isBillableSubscription)
-      .filter(sub => sub.includeInSinkingFund ?? isNonMonthlyFrequency(sub.billingFrequency))
+      .filter(sub => sub.includeInSinkingFund ?? hasNonMonthlyBilling(sub))
       .map(sub => {
+        const nextDate = getNextRenewalDateForSubscription(sub);
         const renewalCostCad = getCostInCad(sub, exchangeRate);
         const monthlySetAsideCad = getMonthlyCostCad(sub, exchangeRate);
-        const monthsLeft = getMonthsUntilRenewal(sub.nextRenewalDate);
+        const monthsLeft = getMonthsUntilRenewal(nextDate);
         const linkedFund = sub.sinkingFundId ? savingsMap[sub.sinkingFundId] : undefined;
         const fundBalanceCad = linkedFund
           ? (linkedFund.amount || 0) * getExchangeRateForItem(linkedFund, exchangeRate)
@@ -65,6 +69,7 @@ export function SinkingFundReservePanel({
 
         return {
           sub,
+          nextDate,
           renewalCostCad,
           monthlySetAsideCad,
           monthsLeft,
@@ -74,7 +79,7 @@ export function SinkingFundReservePanel({
           progressPct,
         };
       })
-      .sort((a, b) => a.sub.nextRenewalDate.localeCompare(b.sub.nextRenewalDate));
+      .sort((a, b) => a.nextDate.localeCompare(b.nextDate));
   }, [subscriptions, savingsMap, exchangeRate]);
 
   const totals = useMemo(() => {
@@ -195,6 +200,7 @@ export function SinkingFundReservePanel({
                 <TableBody>
                   {reserveItems.map(({
                     sub,
+                    nextDate,
                     renewalCostCad,
                     monthlySetAsideCad,
                     monthsLeft,
@@ -212,12 +218,19 @@ export function SinkingFundReservePanel({
                         >
                           {sub.serviceName}
                         </button>
+                        {hasSubItems(sub) && (
+                          <div className="text-xs text-muted-foreground">
+                            {sub.subItems!.length} renewal items
+                          </div>
+                        )}
                       </TableCell>
                       <TableCell>
-                        <Badge variant="secondary">{getFrequencyShortLabel(sub.billingFrequency)}</Badge>
+                        <Badge variant="secondary">
+                          {hasSubItems(sub) ? 'Multi-item' : getFrequencyShortLabel(sub.billingFrequency)}
+                        </Badge>
                       </TableCell>
                       <TableCell>
-                        <div className="text-sm">{format(parseLocalDate(sub.nextRenewalDate), 'MMM d, yyyy')}</div>
+                        <div className="text-sm">{format(parseLocalDate(nextDate), 'MMM d, yyyy')}</div>
                         <div className="text-xs text-muted-foreground">
                           {monthsLeft === 0 ? 'This month' : `${monthsLeft} ${monthsLeft === 1 ? 'mo' : 'mos'} away`}
                         </div>
@@ -226,9 +239,12 @@ export function SinkingFundReservePanel({
                         <div className="font-medium">{formatCad(renewalCostCad)}</div>
                         {sub.currency === 'USD' && (
                           <div className="text-xs text-muted-foreground">
-                            {formatCurrency(sub.cost, 'USD')}
+                            {formatCurrency(applyTax(sub.cost, sub.taxRate), 'USD')}
                           </div>
                         )}
+                        {sub.taxRate ? (
+                          <div className="text-[11px] text-muted-foreground">incl. {sub.taxRate}% tax</div>
+                        ) : null}
                       </TableCell>
                       <TableCell className="text-right font-semibold">
                         {formatCad(monthlySetAsideCad)}/mo

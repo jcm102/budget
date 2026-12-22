@@ -3,7 +3,12 @@
 import { db } from '@/lib/firebase-admin';
 import * as admin from 'firebase-admin';
 import { format, addWeeks, addMonths, addYears } from 'date-fns';
-import type { SubscriptionItem, MonthlyBudgetItem, SubscriptionBillingFrequency } from '@/types';
+import type {
+  SubscriptionItem,
+  SubscriptionSubItem,
+  MonthlyBudgetItem,
+  SubscriptionBillingFrequency,
+} from '@/types';
 import * as SettingsService from '@/services/settings-service';
 
 const SUBSCRIPTION_COLLECTION = 'subscriptions';
@@ -28,29 +33,47 @@ function getExchangeRate(item: Pick<SubscriptionItem, 'currency' | 'exchangeRate
   return currentRate || 1.35;
 }
 
+function getMonthlyCostFromAmount(cost: number, frequency: SubscriptionBillingFrequency): number {
+  switch (frequency) {
+    case 'Weekly':
+      return (cost * 52) / 12;
+    case 'Bi-Weekly':
+      return (cost * 26) / 12;
+    case 'Monthly':
+      return cost;
+    case 'Quarterly':
+      return cost / 3;
+    case 'Semi-Annually':
+      return cost / 6;
+    case 'Annually':
+      return cost / 12;
+    case 'Bi-Annually':
+      return cost / 24;
+    default:
+      return cost;
+  }
+}
+
+function isBillableStatus(status?: string): boolean {
+  return !status || status === 'active' || status === 'trial';
+}
+
+function getTaxMultiplier(item: Pick<SubscriptionItem, 'taxRate'>): number {
+  return 1 + (item.taxRate || 0) / 100;
+}
+
 function getMonthlyCostCad(
-  item: Pick<SubscriptionItem, 'cost' | 'billingFrequency' | 'currency' | 'exchangeRateType'>,
+  item: Pick<SubscriptionItem, 'cost' | 'taxRate' | 'billingFrequency' | 'currency' | 'exchangeRateType' | 'subItems'>,
   currentRate: number
 ): number {
-  const costCad = item.cost * getExchangeRate(item, currentRate);
-  switch (item.billingFrequency) {
-    case 'Weekly':
-      return (costCad * 52) / 12;
-    case 'Bi-Weekly':
-      return (costCad * 26) / 12;
-    case 'Monthly':
-      return costCad;
-    case 'Quarterly':
-      return costCad / 3;
-    case 'Semi-Annually':
-      return costCad / 6;
-    case 'Annually':
-      return costCad / 12;
-    case 'Bi-Annually':
-      return costCad / 24;
-    default:
-      return costCad;
+  const rate = getExchangeRate(item, currentRate);
+  const taxMultiplier = getTaxMultiplier(item);
+  if (item.subItems && item.subItems.length > 0) {
+    return item.subItems
+      .filter(si => isBillableStatus(si.status))
+      .reduce((sum, si) => sum + getMonthlyCostFromAmount(si.cost * taxMultiplier * rate, si.billingFrequency), 0);
   }
+  return getMonthlyCostFromAmount(item.cost * taxMultiplier * rate, item.billingFrequency);
 }
 
 function advanceRenewalDate(dateStr: string, frequency: SubscriptionBillingFrequency): string {
@@ -89,14 +112,39 @@ function stripUndefined<T extends Record<string, any>>(obj: T): Record<string, a
   const cleaned: Record<string, any> = {};
   for (const [key, value] of Object.entries(obj)) {
     if (value !== undefined) {
-      cleaned[key] = value;
+      if (Array.isArray(value)) {
+        cleaned[key] = value.map(item =>
+          item && typeof item === 'object' ? stripUndefined(item) : item
+        );
+      } else {
+        cleaned[key] = value;
+      }
     }
   }
   return cleaned;
 }
 
-function isBillableStatus(status?: string): boolean {
-  return !status || status === 'active' || status === 'trial';
+function normalizeMultiItemSummary(data: Record<string, any>): Record<string, any> {
+  if (!Array.isArray(data.subItems) || data.subItems.length === 0) {
+    return data;
+  }
+
+  const subItems = data.subItems as SubscriptionSubItem[];
+  const billable = subItems.filter(si => isBillableStatus(si.status));
+  const pool = billable.length > 0 ? billable : subItems;
+
+  const soonest = [...pool]
+    .filter(si => Boolean(si.nextRenewalDate))
+    .sort((a, b) => a.nextRenewalDate.localeCompare(b.nextRenewalDate))[0];
+
+  const totalCycleCost = pool.reduce((sum, si) => sum + (Number(si.cost) || 0), 0);
+
+  return {
+    ...data,
+    cost: Math.round(totalCycleCost * 100) / 100,
+    nextRenewalDate: soonest?.nextRenewalDate || data.nextRenewalDate || format(new Date(), 'yyyy-MM-dd'),
+    billingFrequency: soonest?.billingFrequency || data.billingFrequency || 'Annually',
+  };
 }
 
 async function updateMonthlyBudget(
@@ -120,7 +168,6 @@ async function updateMonthlyBudget(
     !budgetItemsSnapshot.empty &&
     oldBudgetItemsSnapshot.docs[0].id === budgetItemsSnapshot.docs[0].id;
 
-  // Remove from old category if moving categories or removing/pausing/cancelling
   if (oldBudgetItemsSnapshot && !oldBudgetItemsSnapshot.empty && oldSubscriptionData && (!sameBudgetDoc || !shouldIncludeInBudget)) {
     const oldBudgetDoc = oldBudgetItemsSnapshot.docs[0];
     const oldBudgetData = oldBudgetDoc.data() as MonthlyBudgetItem;
@@ -174,12 +221,14 @@ export async function getSubscriptions(accountId: string = 'all'): Promise<Subsc
 
 export async function addSubscription(itemData: Omit<SubscriptionItem, 'id'>): Promise<SubscriptionItem> {
   const newDocRef = db.collection(SUBSCRIPTION_COLLECTION).doc();
-  const cleanedData = stripUndefined({
-    currency: 'CAD',
-    status: 'active',
-    autoRenew: true,
-    ...itemData,
-  });
+  const cleanedData = normalizeMultiItemSummary(
+    stripUndefined({
+      currency: 'CAD',
+      status: 'active',
+      autoRenew: true,
+      ...itemData,
+    })
+  );
   const newSubscription = { id: newDocRef.id, ...cleanedData } as SubscriptionItem;
   const currentMonth = format(new Date(), 'yyyy-MM');
   const currentRate = await SettingsService.getExchangeRate();
@@ -205,7 +254,7 @@ export async function addSubscription(itemData: Omit<SubscriptionItem, 'id'>): P
 export async function updateSubscription(id: string, itemData: Partial<Omit<SubscriptionItem, 'id'>>): Promise<void> {
   const currentMonth = format(new Date(), 'yyyy-MM');
   const currentRate = await SettingsService.getExchangeRate();
-  const cleanedPatch = stripUndefined(itemData as Record<string, any>);
+  const cleanedPatch = normalizeMultiItemSummary(stripUndefined(itemData as Record<string, any>));
 
   await db.runTransaction(async (transaction) => {
     const itemRef = db.collection(SUBSCRIPTION_COLLECTION).doc(id);
@@ -239,13 +288,46 @@ export async function updateSubscription(id: string, itemData: Partial<Omit<Subs
   });
 }
 
-export async function renewSubscription(id: string): Promise<{ nextRenewalDate: string }> {
+export async function renewSubscription(
+  id: string,
+  subItemId?: string
+): Promise<{ nextRenewalDate: string; subItemName?: string }> {
   const itemRef = db.collection(SUBSCRIPTION_COLLECTION).doc(id);
   const itemSnap = await itemRef.get();
   if (!itemSnap.exists) throw new Error('Subscription not found');
 
   const data = itemSnap.data() as SubscriptionItem;
   const todayStr = format(new Date(), 'yyyy-MM-dd');
+
+  if (subItemId && Array.isArray(data.subItems) && data.subItems.length > 0) {
+    let advancedDate = todayStr;
+    let subItemName: string | undefined;
+
+    const updatedSubItems = data.subItems.map(si => {
+      if (si.id !== subItemId) return si;
+      subItemName = si.name;
+      advancedDate = advanceRenewalDate(si.nextRenewalDate || todayStr, si.billingFrequency);
+      return {
+        ...si,
+        nextRenewalDate: advancedDate,
+        lastRenewedAt: todayStr,
+      };
+    });
+
+    const normalized = normalizeMultiItemSummary({
+      ...data,
+      subItems: updatedSubItems,
+    });
+
+    await itemRef.update({
+      subItems: updatedSubItems,
+      nextRenewalDate: normalized.nextRenewalDate,
+      lastRenewedAt: todayStr,
+    });
+
+    return { nextRenewalDate: advancedDate, subItemName };
+  }
+
   const nextRenewalDate = advanceRenewalDate(data.nextRenewalDate || todayStr, data.billingFrequency);
 
   await itemRef.update({

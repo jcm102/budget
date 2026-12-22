@@ -45,7 +45,7 @@ import { useToast } from '@/hooks/use-toast';
 import * as SettingsService from '@/services/settings-service';
 import type { CalendarFeedSettings } from '@/services/settings-service';
 import { generateSubscriptionsIcs } from '@/lib/subscription-calendar';
-import { isBillableSubscription } from '../lib/subscription-utils';
+import { getRenewalUnits } from '../lib/subscription-utils';
 
 interface CalendarSyncDialogProps {
   open: boolean;
@@ -121,8 +121,13 @@ export function CalendarSyncDialog({
   }, [open, toast]);
 
   const activeCount = useMemo(
-    () => subscriptions.filter(s => isBillableSubscription(s) && Boolean(s.nextRenewalDate)).length,
-    [subscriptions]
+    () =>
+      subscriptions.reduce(
+        (count, s) =>
+          count + getRenewalUnits(s, exchangeRate, true).filter(u => Boolean(u.nextRenewalDate)).length,
+        0
+      ),
+    [subscriptions, exchangeRate]
   );
 
   const feedUrl = useMemo(() => {

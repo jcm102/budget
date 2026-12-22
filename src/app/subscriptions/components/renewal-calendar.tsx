@@ -31,7 +31,7 @@ interface RenewalCalendarProps {
   accountMap: Record<string, string>;
   categoryMap: Record<string, string>;
   exchangeRate: number;
-  onMarkRenewed: (item: SubscriptionItem) => void;
+  onMarkRenewed: (item: SubscriptionItem, subItemId?: string) => void;
   onEdit: (item: SubscriptionItem) => void;
 }
 
@@ -235,10 +235,17 @@ export function RenewalCalendar({
             ) : (
               <div className="divide-y">
                 {activeBucket.occurrences.map((occ, idx) => {
-                  const isIrregular = isNonMonthlyFrequency(occ.subscription.billingFrequency);
+                  const isIrregular = isNonMonthlyFrequency(occ.billingFrequency);
+                  const targetNextDate = occ.subItem
+                    ? occ.subItem.nextRenewalDate
+                    : occ.subscription.nextRenewalDate;
+                  const isAutoRenew = occ.subItem
+                    ? (occ.subItem.autoRenew ?? occ.subscription.autoRenew ?? true)
+                    : (occ.subscription.autoRenew ?? true);
+
                   return (
                     <div
-                      key={`${occ.subscription.id}-${occ.date}-${idx}`}
+                      key={`${occ.subscription.id}-${occ.subItem?.id || 'main'}-${occ.date}-${idx}`}
                       className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                     >
                       <div className="flex items-center gap-3 min-w-0">
@@ -253,11 +260,16 @@ export function RenewalCalendar({
                               className="font-medium text-sm hover:underline text-left"
                             >
                               {occ.subscription.serviceName}
+                              {occ.subItem && (
+                                <span className="text-muted-foreground font-normal">
+                                  {' '}— {occ.subItem.name}
+                                </span>
+                              )}
                             </button>
                             <Badge variant={isIrregular ? 'default' : 'secondary'} className="text-[11px]">
-                              {getFrequencyShortLabel(occ.subscription.billingFrequency)}
+                              {getFrequencyShortLabel(occ.billingFrequency)}
                             </Badge>
-                            {occ.subscription.autoRenew === false && (
+                            {!isAutoRenew && (
                               <Badge variant="outline" className="text-[11px]">Manual</Badge>
                             )}
                           </div>
@@ -298,20 +310,20 @@ export function RenewalCalendar({
                           title="Add to Google Calendar"
                         >
                           <a
-                            href={buildGoogleCalendarUrl(occ.subscription, accountMap, categoryMap, exchangeRate)}
+                            href={buildGoogleCalendarUrl(occ.subscription, accountMap, categoryMap, exchangeRate, occ.subItem)}
                             target="_blank"
                             rel="noopener noreferrer"
                           >
                             <CalendarPlus className="h-3.5 w-3.5" />
                           </a>
                         </Button>
-                        {occ.date === occ.subscription.nextRenewalDate && (
+                        {occ.date === targetNextDate && (
                           <Button
                             type="button"
                             size="sm"
                             variant="outline"
                             className="h-7 text-xs no-print"
-                            onClick={() => onMarkRenewed(occ.subscription)}
+                            onClick={() => onMarkRenewed(occ.subscription, occ.subItem?.id)}
                           >
                             <RefreshCw className="h-3 w-3 mr-1" />
                             Renewed
