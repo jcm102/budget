@@ -3,7 +3,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Banknote, PiggyBank, Settings, Users, Wallet, Briefcase, LayoutGrid, Landmark, Calculator, TrendingUp, LogOut, Receipt, Repeat } from 'lucide-react';
+import { Banknote, PiggyBank, Settings, Users, Wallet, LayoutGrid, Landmark, Calculator, LogOut, Receipt, Repeat } from 'lucide-react';
 import {
   SidebarContent,
   SidebarMenu,
@@ -22,10 +22,8 @@ const navItems = [
     { href: '/transactions', icon: Receipt, label: 'Transaction Ledger' },
     { href: '/debt', icon: Wallet, label: 'Debt Worksheet' },
     { href: '/monthly-budget', icon: LayoutGrid, label: 'Monthly Budget' },
-    { href: '/expenses', icon: Briefcase, label: 'Work Expenses' },
     { href: '/savings', icon: PiggyBank, label: 'Sinking Funds' },
     { href: '/subscriptions', icon: Repeat, label: 'Subscriptions' },
-    { href: '/reports', icon: TrendingUp, label: 'Reports' },
     { href: '/split', icon: Users, label: 'Split Calculator' },
     { href: '/calculator', icon: Calculator, label: 'Calculator' },
 ];

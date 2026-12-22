@@ -7,8 +7,6 @@ import { Button } from '@/components/ui/button';
 import { IncomeCategoryManager } from '@/components/income-category-manager';
 import { ArrowLeft, Sparkles } from 'lucide-react';
 import { AccountDetailsManager } from '@/components/transferee-manager';
-import { MileageRateManager } from '@/components/mileage-rate-manager';
-import { WorkCategoryManager } from '@/components/work-category-manager';
 import { PersonManager } from '@/components/person-manager';
 import { ExchangeRateManager } from '@/components/exchange-rate-manager';
 import { AccountManager } from '@/components/account-manager';
@@ -82,7 +80,6 @@ function SettingsContent() {
               <div className="space-y-4">
                 <BudgetCategoryManager />
                 <IncomeCategoryManager />
-                <WorkCategoryManager />
                 <SinkingFundCategoryManager />
               </div>
             </TabsContent>
@@ -96,7 +93,6 @@ function SettingsContent() {
 
             <TabsContent value="rates" className="mt-6">
               <div className="space-y-4">
-                <MileageRateManager />
                 <ExchangeRateManager />
               </div>
             </TabsContent>

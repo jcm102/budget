@@ -5,10 +5,8 @@ export type TaskFrequency = "daily" | "weekly" | "monthly";
 export const internalPages = [
   { name: 'Debt Worksheet', path: '/debt' },
   { name: 'Budget Overview', path: '/budget' },
-  { name: 'Work Expenses', path: '/expenses' },
   { name: 'Sinking Funds', path: '/savings' },
   { name: 'Subscriptions', path: '/subscriptions' },
-  { name: 'Reports', path: '/reports' },
   { name: 'Split Calculator', path: '/split' },
   { name: 'Settings', path: '/settings' },
   { name: 'Monthly Budget', path: '/monthly-budget' },
