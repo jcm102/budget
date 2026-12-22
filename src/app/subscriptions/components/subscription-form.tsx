@@ -46,6 +46,8 @@ import type {
 import { useAccountDetails } from '@/hooks/use-account-details';
 import { useMonthlyBudget } from '@/app/monthly-budget/hooks/use-monthly-budget';
 import { useExchangeRate } from '@/hooks/use-exchange-rate';
+import { useToast } from '@/hooks/use-toast';
+import * as BudgetCategoryService from '@/services/budget-category-service';
 import {
   BILLING_FREQUENCIES,
   SUBSCRIPTION_CATEGORY_PRESETS,
@@ -162,8 +164,13 @@ export function SubscriptionForm({
   const { accounts, isLoading: isLoadingAccounts } = useAccountDetails();
   const { categories: budgetCategories, isLoading: isLoadingCategories } = useMonthlyBudget();
   const { exchangeRate } = useExchangeRate();
+  const { toast } = useToast();
   const [isCustomCategory, setIsCustomCategory] = useState(false);
   const [syncLinkedFundOnSave, setSyncLinkedFundOnSave] = useState(true);
+  const [isCreatingBudgetCategory, setIsCreatingBudgetCategory] = useState(false);
+  const [newBudgetCatName, setNewBudgetCatName] = useState('');
+  const [newBudgetCatParentId, setNewBudgetCatParentId] = useState<string>('none');
+  const [isSavingNewBudgetCat, setIsSavingNewBudgetCat] = useState(false);
 
   const form = useForm<SubscriptionFormValues>({
     resolver: zodResolver(formSchema),
@@ -280,6 +287,9 @@ export function SubscriptionForm({
   useEffect(() => {
     if (open) {
       setSyncLinkedFundOnSave(true);
+      setIsCreatingBudgetCategory(false);
+      setNewBudgetCatName('');
+      setNewBudgetCatParentId('none');
       if (editingItem) {
         const existingCategory = editingItem.category?.trim() || '';
         const hasSubs = Array.isArray(editingItem.subItems) && editingItem.subItems.length > 0;
@@ -396,6 +406,33 @@ export function SubscriptionForm({
       autoRenew: true,
       notes: '',
     });
+  };
+
+  const handleCreateBudgetCategory = async () => {
+    const trimmed = newBudgetCatName.trim();
+    if (!trimmed) return;
+    try {
+      setIsSavingNewBudgetCat(true);
+      const parentId = newBudgetCatParentId !== 'none' ? newBudgetCatParentId : null;
+      const created = await BudgetCategoryService.addCategory(trimmed, parentId);
+      form.setValue('budgetCategoryId', created.id);
+      setIsCreatingBudgetCategory(false);
+      setNewBudgetCatName('');
+      setNewBudgetCatParentId('none');
+      toast({
+        title: 'Budget category created',
+        description: `Created "${created.name}" and selected it for this subscription.`,
+      });
+    } catch (error) {
+      console.error('Failed to create budget category:', error);
+      toast({
+        title: 'Error',
+        description: 'Could not create the new budget category.',
+        variant: 'destructive',
+      });
+    } finally {
+      setIsSavingNewBudgetCat(false);
+    }
   };
 
   function onSubmit(values: SubscriptionFormValues) {
@@ -981,8 +1018,32 @@ export function SubscriptionForm({
                   name="budgetCategoryId"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Monthly Budget Category (Optional)</FormLabel>
-                      <Select onValueChange={field.onChange} value={field.value} disabled={isLoadingCategories}>
+                      <div className="flex items-center justify-between gap-2">
+                        <FormLabel>Monthly Budget Category (Optional)</FormLabel>
+                        {!isCreatingBudgetCategory && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-6 px-2 text-xs text-primary"
+                            onClick={() => setIsCreatingBudgetCategory(true)}
+                          >
+                            <PlusCircle className="h-3.5 w-3.5 mr-1" />
+                            New Category
+                          </Button>
+                        )}
+                      </div>
+                      <Select
+                        onValueChange={(val) => {
+                          if (val === '__create_new__') {
+                            setIsCreatingBudgetCategory(true);
+                            return;
+                          }
+                          field.onChange(val);
+                        }}
+                        value={field.value}
+                        disabled={isLoadingCategories}
+                      >
                         <FormControl>
                           <SelectTrigger>
                             <SelectValue placeholder="Link to a budget category" />
@@ -990,9 +1051,70 @@ export function SubscriptionForm({
                         </FormControl>
                         <SelectContent>
                           <SelectItem value="none">None</SelectItem>
+                          <SelectItem value="__create_new__" className="text-primary font-medium">
+                            + Create new budget category...
+                          </SelectItem>
                           {renderCategoryOptions(categoryTree)}
                         </SelectContent>
                       </Select>
+
+                      {isCreatingBudgetCategory && (
+                        <div className="mt-2 rounded-md border bg-muted/30 p-3 space-y-2.5">
+                          <div className="text-xs font-semibold">Create New Monthly Budget Category</div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <Input
+                              className="h-8 text-sm"
+                              placeholder="Category name (e.g., AI Tools)"
+                              value={newBudgetCatName}
+                              onChange={(e) => setNewBudgetCatName(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleCreateBudgetCategory();
+                                }
+                              }}
+                            />
+                            <Select
+                              value={newBudgetCatParentId}
+                              onValueChange={setNewBudgetCatParentId}
+                            >
+                              <SelectTrigger className="h-8 text-xs">
+                                <SelectValue placeholder="Parent category (optional)" />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="none">No parent (top-level)</SelectItem>
+                                {renderCategoryOptions(categoryTree)}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          <div className="flex justify-end gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 text-xs"
+                              disabled={isSavingNewBudgetCat}
+                              onClick={() => {
+                                setIsCreatingBudgetCategory(false);
+                                setNewBudgetCatName('');
+                                setNewBudgetCatParentId('none');
+                              }}
+                            >
+                              Cancel
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="h-7 text-xs"
+                              disabled={!newBudgetCatName.trim() || isSavingNewBudgetCat}
+                              onClick={handleCreateBudgetCategory}
+                            >
+                              {isSavingNewBudgetCat ? 'Creating...' : 'Create & Select'}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+
                       <FormDescription className="text-xs">
                         When linked, active subscriptions sync their monthly CAD cost into that budget category.
                       </FormDescription>
