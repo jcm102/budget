@@ -2,7 +2,7 @@
 
 import { useState, useMemo, useEffect } from 'react';
 import { format, parse } from 'date-fns';
-import { Pencil, Trash2, PlusCircle, GripVertical, Archive, ArchiveRestore, Loader2 } from 'lucide-react';
+import { Pencil, Trash2, PlusCircle, GripVertical, Archive, ArchiveRestore, Loader2, Check, Wallet } from 'lucide-react';
 import type { Debt } from '@/types';
 import {
   DndContext,
@@ -58,6 +58,7 @@ import {
 } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Progress } from '@/components/ui/progress';
 import { DebtForm } from './debt-form';
 import { useDebt } from '../hooks/use-debt';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -218,12 +219,24 @@ type DebtTableProps = {
     includeArchived: boolean;
     columnVisibility: ColumnVisibility;
     columnConfig: Record<string, { label: string; isNumeric?: boolean; isAction?: boolean }>;
+    availableDebtBudget?: number;
+    onSaveAvailableDebtBudget?: (amount: number) => Promise<void>;
 };
 
-export function DebtTable({ month, includeArchived, columnVisibility, columnConfig }: DebtTableProps) {
+export function DebtTable({ month, includeArchived, columnVisibility, columnConfig, availableDebtBudget = 0, onSaveAvailableDebtBudget }: DebtTableProps) {
   const { debts, addDebt, updateDebt, deleteDebt, updateDebtOrder, toggleDebtPaid, toggleDebtScheduled, archiveDebt, setIncludeArchived, isLoading } = useDebt(month);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingDebt, setEditingDebt] = useState<Debt | null>(null);
+  const [budgetDraft, setBudgetDraft] = useState<string>(availableDebtBudget > 0 ? String(availableDebtBudget) : '');
+  const [isSavingBudget, setIsSavingBudget] = useState(false);
+
+  useEffect(() => {
+    setBudgetDraft(availableDebtBudget > 0 ? String(availableDebtBudget) : '');
+  }, [availableDebtBudget]);
+
+  useEffect(() => {
+    setIncludeArchived(includeArchived);
+  }, [includeArchived, setIncludeArchived]);
 
   const { accounts, fetchAccounts } = useAccountDetails();
   const { toast } = useToast();
@@ -447,6 +460,22 @@ export function DebtTable({ month, includeArchived, columnVisibility, columnConf
   const totalBalance = debts.reduce((acc, debt) => acc + (debt.balance || 0), 0);
   const totalMinimumPayment = debts.reduce((acc, debt) => acc + (debt.minimumPayment || 0), 0);
   const totalPlannedPayment = debts.reduce((acc, debt) => acc + (debt.plannedPayment || 0), 0);
+
+  const parsedBudgetDraft = Math.max(0, parseFloat(budgetDraft) || 0);
+  const hasUnsavedBudgetChange = Math.abs(parsedBudgetDraft - availableDebtBudget) > 0.005;
+  const remainingToAllocate = parsedBudgetDraft - totalPlannedPayment;
+  const extraOverMinimums = parsedBudgetDraft - totalMinimumPayment;
+  const allocationPct = parsedBudgetDraft > 0 ? Math.min(100, (totalPlannedPayment / parsedBudgetDraft) * 100) : 0;
+
+  const handleSaveBudgetDraft = async () => {
+    if (!onSaveAvailableDebtBudget || !hasUnsavedBudgetChange) return;
+    try {
+      setIsSavingBudget(true);
+      await onSaveAvailableDebtBudget(parsedBudgetDraft);
+    } finally {
+      setIsSavingBudget(false);
+    }
+  };
   
   const getColSpanForTotalsLabel = () => {
     let span = 0;
@@ -623,6 +652,127 @@ export function DebtTable({ month, includeArchived, columnVisibility, columnConf
           </DialogContent>
         </Dialog>
       )}
+      {/* Monthly Debt Payment Budget Tracker */}
+      {onSaveAvailableDebtBudget && (
+        <div className="mb-6 rounded-lg border bg-card p-4 shadow-sm">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 items-center">
+            <div className="space-y-1.5">
+              <Label htmlFor="worksheet-debt-budget" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                <Wallet className="h-3.5 w-3.5 text-primary" />
+                Available for Debt
+              </Label>
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1">
+                  <span className="absolute left-3 top-2 text-sm text-muted-foreground">$</span>
+                  <Input
+                    id="worksheet-debt-budget"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    className="pl-7 h-9 font-semibold"
+                    placeholder="e.g., 925"
+                    value={budgetDraft}
+                    onChange={(e) => setBudgetDraft(e.target.value)}
+                    onBlur={handleSaveBudgetDraft}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.currentTarget.blur();
+                      }
+                    }}
+                  />
+                </div>
+                {hasUnsavedBudgetChange && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-9 px-2.5 shrink-0"
+                    disabled={isSavingBudget}
+                    onClick={handleSaveBudgetDraft}
+                  >
+                    <Check className="h-4 w-4 mr-1" />
+                    Save
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground block">
+                Planned So Far
+              </span>
+              <div className="text-xl font-bold">{formatCurrency(totalPlannedPayment)}</div>
+              {parsedBudgetDraft > 0 && (
+                <div className="space-y-1">
+                  <Progress value={allocationPct} className="h-1.5" />
+                  <span className="text-[11px] text-muted-foreground">
+                    {Math.round((totalPlannedPayment / parsedBudgetDraft) * 100)}% of {formatCurrency(parsedBudgetDraft)}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1">
+              <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground block">
+                {parsedBudgetDraft > 0 && remainingToAllocate < -0.005 ? 'Over Budget' : 'Remaining to Allocate'}
+              </span>
+              {parsedBudgetDraft > 0 ? (
+                <>
+                  <div
+                    className={cn(
+                      'text-xl font-bold',
+                      remainingToAllocate < -0.005
+                        ? 'text-destructive'
+                        : Math.abs(remainingToAllocate) <= 0.005
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-primary'
+                    )}
+                  >
+                    {remainingToAllocate < -0.005
+                      ? `-${formatCurrency(Math.abs(remainingToAllocate))}`
+                      : formatCurrency(remainingToAllocate)}
+                  </div>
+                  <span className="text-[11px] text-muted-foreground block">
+                    {Math.abs(remainingToAllocate) <= 0.005
+                      ? 'Every dollar assigned!'
+                      : remainingToAllocate > 0
+                        ? 'Still available to assign to debts'
+                        : 'Planned payments exceed your budget'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <div className="text-xl font-bold text-muted-foreground">—</div>
+                  <span className="text-[11px] text-muted-foreground block">
+                    Enter your monthly budget on the left
+                  </span>
+                </>
+              )}
+            </div>
+
+            <div className="space-y-1">
+              <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground block">
+                Min. Payments Required
+              </span>
+              <div className="text-xl font-bold">{formatCurrency(totalMinimumPayment)}</div>
+              {parsedBudgetDraft > 0 && (
+                <span
+                  className={cn(
+                    'text-[11px] block font-medium',
+                    extraOverMinimums >= 0
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-destructive'
+                  )}
+                >
+                  {extraOverMinimums >= 0
+                    ? `+${formatCurrency(extraOverMinimums)} extra above minimums`
+                    : `${formatCurrency(Math.abs(extraOverMinimums))} short of minimums`}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="flex justify-end items-center mb-6 gap-2">
           <Button onClick={() => setIsFormOpen(true)}>
             <PlusCircle className="mr-2 h-5 w-5" />

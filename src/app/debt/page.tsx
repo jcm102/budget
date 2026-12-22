@@ -5,7 +5,10 @@ import { Button } from '@/components/ui/button';
 import { DebtTable } from '@/app/debt/components/debt-table';
 import { ArrowLeft, Printer, RotateCcw, View, ChevronLeft, ChevronRight, Eye, EyeOff, ExternalLink } from 'lucide-react';
 import { useDebt } from '@/app/debt/hooks/use-debt';
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
+import * as DebtService from '@/app/debt/services/debt-service';
+import type { DebtPlanSettings } from '@/types';
+import { useToast } from '@/hooks/use-toast';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -38,13 +41,51 @@ import { Label } from '@/components/ui/label';
 
 export default function DebtPage() {
   const { user, isUserLoading } = useUser();
+  const { toast } = useToast();
   const [selectedMonthString, setSelectedMonthString] = useState(() => format(new Date(), 'yyyy-MM'));
   const [includeArchived, setIncludeArchived] = useState(false);
+  const [planSettings, setPlanSettings] = useState<DebtPlanSettings>({
+    strategy: 'avalanche',
+    totalMonthlyPayment: 0,
+    customPriorityOrder: [],
+  });
 
   const { debts, resetDebtValues, isLoading, fetchDebts } = useDebt(selectedMonthString);
-  
-  // Sync archiving settings to hook
-  const { setIncludeArchived: syncArchivedSetting } = useDebt(selectedMonthString);
+
+  useEffect(() => {
+    let active = true;
+    DebtService.getPlanSettings()
+      .then((fetched) => {
+        if (active) setPlanSettings(fetched);
+      })
+      .catch((err) => console.error('Failed to load debt plan settings:', err));
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleUpdateMonthlyBudget = useCallback(async (amount: number) => {
+    const cleanAmount = Math.max(0, Math.round(amount * 100) / 100);
+    const updated: DebtPlanSettings = {
+      ...planSettings,
+      totalMonthlyPayment: cleanAmount,
+    };
+    setPlanSettings(updated);
+    try {
+      await DebtService.savePlanSettings(updated);
+      toast({
+        title: 'Debt budget saved',
+        description: `Available monthly debt payment budget set to ${new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cleanAmount)}.`,
+      });
+    } catch (error) {
+      console.error('Failed to save monthly debt budget:', error);
+      toast({
+        title: 'Error',
+        description: 'Could not save your monthly debt payment budget.',
+        variant: 'destructive',
+      });
+    }
+  }, [planSettings, toast]);
   
   const [columnVisibility, setColumnVisibility] = useState<ColumnVisibility>({
     scheduled: true,
@@ -200,10 +241,20 @@ export default function DebtPage() {
               includeArchived={includeArchived}
               columnVisibility={columnVisibility}
               columnConfig={columnConfig}
+              availableDebtBudget={planSettings.totalMonthlyPayment}
+              onSaveAvailableDebtBudget={handleUpdateMonthlyBudget}
           />
         </div>
         <div className="mt-12">
-            <DebtPlanner debts={debts} month={selectedMonthString} onRefresh={fetchDebts} />
+            <DebtPlanner
+              debts={debts}
+              month={selectedMonthString}
+              onRefresh={fetchDebts}
+              externalTotalMonthlyPayment={planSettings.totalMonthlyPayment}
+              onTotalMonthlyPaymentChange={(val) =>
+                setPlanSettings((prev) => ({ ...prev, totalMonthlyPayment: val }))
+              }
+            />
         </div>
       </main>
     </div>

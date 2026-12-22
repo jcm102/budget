@@ -21,13 +21,30 @@ const formatCurrency = (amount: number) => {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amount);
 };
 
-export function DebtPlanner({ debts, month, onRefresh }: { debts: Debt[]; month: string; onRefresh: () => void }) {
+export function DebtPlanner({
+  debts,
+  month,
+  onRefresh,
+  externalTotalMonthlyPayment,
+  onTotalMonthlyPaymentChange,
+}: {
+  debts: Debt[];
+  month: string;
+  onRefresh: () => void;
+  externalTotalMonthlyPayment?: number;
+  onTotalMonthlyPaymentChange?: (value: number) => void;
+}) {
   const { toast } = useToast();
   const [settings, setSettings] = useState<DebtPlanSettings>({
     strategy: 'avalanche',
-    totalMonthlyPayment: 0,
+    totalMonthlyPayment: externalTotalMonthlyPayment ?? 0,
     customPriorityOrder: []
   });
+  const [paymentInput, setPaymentInput] = useState<string>(
+    externalTotalMonthlyPayment && externalTotalMonthlyPayment > 0
+      ? String(externalTotalMonthlyPayment)
+      : ''
+  );
   const [adjustments, setAdjustments] = useState<Record<string, PlannedAdjustment[]>>({});
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -56,6 +73,11 @@ export function DebtPlanner({ debts, month, onRefresh }: { debts: Debt[]; month:
       );
       
       setSettings(fetchedSettings);
+      setPaymentInput(
+        fetchedSettings.totalMonthlyPayment > 0
+          ? String(fetchedSettings.totalMonthlyPayment)
+          : ''
+      );
       setAdjustments(fetchedAdjustments);
       
       // Auto prefill debt target if none selected
@@ -79,6 +101,20 @@ export function DebtPlanner({ debts, month, onRefresh }: { debts: Debt[]; month:
       loadPlanData();
     }
   }, [debts.length, loadPlanData]);
+
+  // Keep synced if the user edits "Available for Debt" at the top of the Debt Worksheet
+  useEffect(() => {
+    if (
+      externalTotalMonthlyPayment !== undefined &&
+      externalTotalMonthlyPayment !== settings.totalMonthlyPayment
+    ) {
+      setSettings(prev => ({
+        ...prev,
+        totalMonthlyPayment: externalTotalMonthlyPayment,
+      }));
+      setPaymentInput(externalTotalMonthlyPayment > 0 ? String(externalTotalMonthlyPayment) : '');
+    }
+  }, [externalTotalMonthlyPayment]);
 
   // Priority list for sorting (Custom Strategy)
   const sortedCustomDebts = useMemo(() => {
@@ -122,10 +158,20 @@ export function DebtPlanner({ debts, month, onRefresh }: { debts: Debt[]; month:
       [field]: value
     };
     setSettings(updatedSettings);
+    if (field === 'totalMonthlyPayment') {
+      onTotalMonthlyPaymentChange?.(Number(value) || 0);
+    }
     try {
       await DebtService.savePlanSettings(updatedSettings);
     } catch (e) {
       console.error("Failed to save plan settings", e);
+    }
+  };
+
+  const handleCommitPaymentInput = async () => {
+    const numericVal = Math.max(0, Math.round((parseFloat(paymentInput) || 0) * 100) / 100);
+    if (Math.abs(numericVal - settings.totalMonthlyPayment) > 0.005) {
+      await handleSaveSettings('totalMonthlyPayment', numericVal);
     }
   };
 
@@ -359,19 +405,41 @@ export function DebtPlanner({ debts, month, onRefresh }: { debts: Debt[]; month:
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             <div className="space-y-2">
               <Label htmlFor="total-payment" className="font-medium text-sm">Total Monthly Debt Payment</Label>
-              <div className="relative">
-                <span className="absolute left-3 top-2.5 text-muted-foreground">$</span>
-                <Input
-                  id="total-payment"
-                  type="number"
-                  className="pl-7"
-                  value={settings.totalMonthlyPayment || ''}
-                  onChange={(e) => handleSaveSettings('totalMonthlyPayment', parseFloat(e.target.value) || 0)}
-                  placeholder={totalMinimumPayment.toString()}
-                />
+              <div className="flex gap-2">
+                <div className="relative flex-1">
+                  <span className="absolute left-3 top-2.5 text-muted-foreground">$</span>
+                  <Input
+                    id="total-payment"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    className="pl-7"
+                    value={paymentInput}
+                    onChange={(e) => {
+                      setPaymentInput(e.target.value);
+                      const parsed = Math.max(0, parseFloat(e.target.value) || 0);
+                      setSettings(prev => ({ ...prev, totalMonthlyPayment: parsed }));
+                      onTotalMonthlyPaymentChange?.(parsed);
+                    }}
+                    onBlur={handleCommitPaymentInput}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    placeholder={totalMinimumPayment.toString()}
+                  />
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleCommitPaymentInput}
+                >
+                  Save
+                </Button>
               </div>
               <p className="text-[11px] text-muted-foreground">
-                Minimum required sum is {formatCurrency(totalMinimumPayment)}. Payments roll over as accounts are paid off.
+                Synced with your worksheet&apos;s Available for Debt budget. Minimum required sum is {formatCurrency(totalMinimumPayment)}.
               </p>
             </div>
 
