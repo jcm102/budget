@@ -40,7 +40,6 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
-import { ScrollArea } from '@/components/ui/scroll-area';
 import { useToast } from '@/hooks/use-toast';
 import * as SettingsService from '@/services/settings-service';
 import type { CalendarFeedSettings } from '@/services/settings-service';
@@ -239,7 +238,7 @@ export function CalendarSyncDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <ScrollArea className="max-h-[70vh] pr-4 -mr-4">
+        <div className="max-h-[70vh] overflow-y-auto pr-2 -mr-2">
           <div className="space-y-5 pr-1">
             {/* Option 1: Live Subscribable Feed */}
             <div className="rounded-lg border p-4 space-y-3">
@@ -418,7 +417,7 @@ export function CalendarSyncDialog({
               Tip: You can also click the <strong>Add to Google Calendar</strong> icon on any individual subscription card or row menu to add a single recurring event directly to your calendar.
             </p>
           </div>
-        </ScrollArea>
+        </div>
       </DialogContent>
     </Dialog>
   );

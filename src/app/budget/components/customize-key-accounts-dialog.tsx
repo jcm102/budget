@@ -13,7 +13,6 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { ScrollArea } from '@/components/ui/scroll-area';
 
 interface CustomizeKeyAccountsDialogProps {
   open: boolean;
@@ -108,7 +107,7 @@ export function CustomizeKeyAccountsDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <ScrollArea className="max-h-[60vh] pr-4 -mr-4">
+        <div className="max-h-[60vh] overflow-y-auto pr-2 -mr-2">
           <div className="space-y-5 pr-1">
             {/* Selected accounts in display order */}
             <div className="space-y-2">
@@ -224,7 +223,7 @@ export function CustomizeKeyAccountsDialog({
               )}
             </div>
           </div>
-        </ScrollArea>
+        </div>
 
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
