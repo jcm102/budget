@@ -118,7 +118,23 @@ function SortableDebtRow({ debt, onEdit, onDelete, onTogglePaid, onToggleSchedul
   const highlightPlannedPayment = (plannedPayment || 0) > 0 && !isScheduled && !isPaid;
 
   return (
-    <TableRow ref={setNodeRef} style={style} {...attributes} className={cn(isPaid && "bg-accent/30 text-muted-foreground", isArchived && "border-l-4 border-l-amber-500 bg-amber-50/20")}>
+    <TableRow
+      ref={setNodeRef}
+      style={style}
+      {...attributes}
+      className={cn(
+        "transition-colors",
+        highlightPlannedPayment &&
+          "bg-emerald-100/80 hover:bg-emerald-100 dark:bg-emerald-950/45 dark:hover:bg-emerald-950/60",
+        isPaid && "bg-accent/30 text-muted-foreground",
+        isArchived && "border-l-4 border-l-amber-500 bg-amber-50/20"
+      )}
+      title={
+        highlightPlannedPayment
+          ? "Planned payment entered — check Scheduled once scheduled"
+          : undefined
+      }
+    >
         <TableCell className="w-[24px] p-0 pr-2">
             <Button variant="ghost" size="icon" className="h-8 w-8 cursor-grab" {...listeners}>
                 <GripVertical className="h-4 w-4 text-muted-foreground" />
@@ -150,18 +166,7 @@ function SortableDebtRow({ debt, onEdit, onDelete, onTogglePaid, onToggleSchedul
         {columnVisibility.interestRate && <TableCell className="text-right">{interestRate ? `${interestRate}%` : '-'}</TableCell>}
         {columnVisibility.minimumPayment && <TableCell className="text-right">{formatCurrency(minPayment || 0)}</TableCell>}
         {columnVisibility.plannedPayment && (
-          <TableCell
-            className={cn(
-              'text-right font-bold transition-colors',
-              highlightPlannedPayment &&
-                'bg-emerald-100/90 text-emerald-950 dark:bg-emerald-900/40 dark:text-emerald-200'
-            )}
-            title={
-              highlightPlannedPayment
-                ? 'Planned payment entered — check Scheduled once scheduled'
-                : undefined
-            }
-          >
+          <TableCell className="text-right font-bold">
             {formatCurrency(plannedPayment || 0)}
           </TableCell>
         )}
