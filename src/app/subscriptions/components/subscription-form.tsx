@@ -5,7 +5,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { useFieldArray, useForm } from 'react-hook-form';
 import * as z from 'zod';
 import { format } from 'date-fns';
-import { Layers, PlusCircle, Trash2 } from 'lucide-react';
+import { AlertCircle, Layers, PlusCircle, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -136,9 +136,14 @@ type SubscriptionFormProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   addSubscription: (item: Omit<SubscriptionItem, 'id'>) => void;
-  updateSubscription: (id: string, item: Partial<Omit<SubscriptionItem, 'id'>>) => void;
+  updateSubscription: (
+    id: string,
+    item: Partial<Omit<SubscriptionItem, 'id'>>,
+    options?: { syncLinkedFund?: boolean }
+  ) => void;
   editingItem: SubscriptionItem | null;
   savingsItems: SavingsItem[];
+  fundLinkCounts?: Record<string, number>;
 };
 
 function createSubItemId(): string {
@@ -152,11 +157,13 @@ export function SubscriptionForm({
   updateSubscription,
   editingItem,
   savingsItems,
+  fundLinkCounts = {},
 }: SubscriptionFormProps) {
   const { accounts, isLoading: isLoadingAccounts } = useAccountDetails();
   const { categories: budgetCategories, isLoading: isLoadingCategories } = useMonthlyBudget();
   const { exchangeRate } = useExchangeRate();
   const [isCustomCategory, setIsCustomCategory] = useState(false);
+  const [syncLinkedFundOnSave, setSyncLinkedFundOnSave] = useState(true);
 
   const form = useForm<SubscriptionFormValues>({
     resolver: zodResolver(formSchema),
@@ -194,6 +201,12 @@ export function SubscriptionForm({
   const watchedCurrency = form.watch('currency');
   const watchedRateType = form.watch('exchangeRateType');
   const watchedSubItems = form.watch('subItems');
+  const watchedBudgetCategoryId = form.watch('budgetCategoryId');
+  const watchedSinkingFundId = form.watch('sinkingFundId');
+
+  const isOneToOneLinkedFund =
+    Boolean(watchedSinkingFundId && watchedSinkingFundId !== 'none') &&
+    (fundLinkCounts[watchedSinkingFundId!] || 0) <= 1;
 
   const previewCosts = useMemo(() => {
     const taxRateNum = Number(watchedTaxRate) || 0;
@@ -266,6 +279,7 @@ export function SubscriptionForm({
 
   useEffect(() => {
     if (open) {
+      setSyncLinkedFundOnSave(true);
       if (editingItem) {
         const existingCategory = editingItem.category?.trim() || '';
         const hasSubs = Array.isArray(editingItem.subItems) && editingItem.subItems.length > 0;
@@ -442,7 +456,12 @@ export function SubscriptionForm({
     };
 
     if (editingItem) {
-      updateSubscription(editingItem.id, submissionData);
+      updateSubscription(editingItem.id, submissionData, {
+        syncLinkedFund:
+          Boolean(submissionData.sinkingFundId) &&
+          isOneToOneLinkedFund &&
+          syncLinkedFundOnSave,
+      });
     } else {
       addSubscription(submissionData);
     }
@@ -1045,6 +1064,33 @@ export function SubscriptionForm({
                     </FormItem>
                   )}
                 />
+
+                {watchedBudgetCategoryId &&
+                  watchedBudgetCategoryId !== 'none' &&
+                  watchedSinkingFundId &&
+                  watchedSinkingFundId !== 'none' && (
+                    <div className="flex items-start gap-2 rounded-md border border-amber-300/70 bg-amber-50/70 dark:bg-amber-950/30 dark:border-amber-800 p-2.5 text-xs text-amber-900 dark:text-amber-200">
+                      <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Double-counting prevented:</strong> Because this subscription is linked to a Sinking Fund, its monthly reserve is already budgeted via Sinking Funds and won&apos;t also be added to your Monthly Budget category.
+                      </span>
+                    </div>
+                  )}
+
+                {editingItem && isOneToOneLinkedFund && (
+                  <div className="flex flex-row items-center justify-between rounded-lg border p-3 bg-muted/20">
+                    <div className="space-y-0.5 pr-3">
+                      <FormLabel>Sync changes to linked Sinking Fund</FormLabel>
+                      <FormDescription className="text-xs">
+                        Automatically update the linked Sinking Fund&apos;s goal, currency, due date, and active status when you save.
+                      </FormDescription>
+                    </div>
+                    <Switch
+                      checked={syncLinkedFundOnSave}
+                      onCheckedChange={setSyncLinkedFundOnSave}
+                    />
+                  </div>
+                )}
 
                 <FormField
                   control={form.control}

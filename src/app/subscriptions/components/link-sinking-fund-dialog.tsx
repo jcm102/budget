@@ -30,6 +30,9 @@ import * as SavingsService from '@/services/savings-service';
 import {
   applyTax,
   formatCurrency,
+  getMonthlyCostFromAmount,
+  hasSubItems,
+  isBillableSubscription,
   mapFrequencyToSavingsRecurrence,
 } from '../lib/subscription-utils';
 
@@ -85,6 +88,19 @@ export function LinkSinkingFundDialog({
 
   if (!subscription) return null;
 
+  const isMultiItem = hasSubItems(subscription);
+  const multiMonthlyNative = isMultiItem
+    ? subscription.subItems!
+        .filter(isBillableSubscription)
+        .reduce(
+          (sum, si) =>
+            sum + getMonthlyCostFromAmount(applyTax(si.cost, subscription.taxRate), si.billingFrequency),
+          0
+        )
+    : 0;
+  const multiAnnualNative = Math.round(multiMonthlyNative * 12 * 100) / 100;
+  const singleCostWithTax = applyTax(subscription.cost, subscription.taxRate);
+
   const handleLinkExisting = async () => {
     if (!selectedFundId) return;
     try {
@@ -117,11 +133,13 @@ export function LinkSinkingFundDialog({
         amount: Math.max(0, Number(newFundInitialAmount) || 0),
         currency: subscription.currency || 'CAD',
         exchangeRateType: subscription.exchangeRateType || 'current',
-        goal: null,
-        isCustomGoal: false,
-        totalCost: applyTax(subscription.cost, subscription.taxRate),
-        dueDate: subscription.nextRenewalDate || null,
-        recurrence: mapFrequencyToSavingsRecurrence(subscription.billingFrequency),
+        goal: isMultiItem ? Math.round(multiMonthlyNative * 100) / 100 : null,
+        isCustomGoal: isMultiItem,
+        totalCost: isMultiItem ? multiAnnualNative : singleCostWithTax,
+        dueDate: isMultiItem ? null : (subscription.nextRenewalDate || null),
+        recurrence: isMultiItem
+          ? 'Annually'
+          : mapFrequencyToSavingsRecurrence(subscription.billingFrequency),
         categoryId: newFundCategoryId !== 'none' ? newFundCategoryId : null,
         status: 'active',
         activatedAt: todayStr,
@@ -284,13 +302,30 @@ export function LinkSinkingFundDialog({
               )}
 
               <div className="rounded-md bg-secondary/50 p-3 text-xs space-y-1 text-muted-foreground">
-                <div>
-                  Target goal: <strong className="text-foreground">{formatCurrency(applyTax(subscription.cost, subscription.taxRate), subscription.currency || 'CAD')}</strong>
-                  {subscription.taxRate ? ` (incl. ${subscription.taxRate}% tax)` : ''}
-                </div>
-                <div>
-                  Due date: <strong className="text-foreground">{subscription.nextRenewalDate}</strong> · Recurrence: <strong className="text-foreground">{mapFrequencyToSavingsRecurrence(subscription.billingFrequency)}</strong>
-                </div>
+                {isMultiItem ? (
+                  <>
+                    <div>
+                      Multi-item monthly goal:{' '}
+                      <strong className="text-foreground">
+                        {formatCurrency(Math.round(multiMonthlyNative * 100) / 100, subscription.currency || 'CAD')}/mo
+                      </strong>{' '}
+                      (covers {formatCurrency(multiAnnualNative, subscription.currency || 'CAD')}/yr across {subscription.subItems!.filter(isBillableSubscription).length} active items)
+                    </div>
+                    <div>
+                      Uses a steady custom monthly goal so staggered renewal dates don&apos;t spike your transfer.
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      Target goal: <strong className="text-foreground">{formatCurrency(singleCostWithTax, subscription.currency || 'CAD')}</strong>
+                      {subscription.taxRate ? ` (incl. ${subscription.taxRate}% tax)` : ''}
+                    </div>
+                    <div>
+                      Due date: <strong className="text-foreground">{subscription.nextRenewalDate}</strong> · Recurrence: <strong className="text-foreground">{mapFrequencyToSavingsRecurrence(subscription.billingFrequency)}</strong>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
 

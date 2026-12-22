@@ -49,19 +49,86 @@ export function useSubscriptions() {
     }
   }, [toast, fetchSubscriptions]);
 
-  const updateSubscription = useCallback(async (id: string, itemData: Partial<Omit<SubscriptionItem, 'id'>>) => {
+  const updateSubscription = useCallback(async (
+    id: string,
+    itemData: Partial<Omit<SubscriptionItem, 'id'>>,
+    options?: { syncLinkedFund?: boolean }
+  ) => {
     try {
       await SubscriptionService.updateSubscription(id, itemData);
+      let syncNote = '';
+      if (options?.syncLinkedFund) {
+        const res = await SubscriptionService.syncLinkedSinkingFund(id);
+        if (res.synced && res.fundName) {
+          syncNote = ` Synced changes to Sinking Fund "${res.fundName}".`;
+        }
+      }
       await fetchSubscriptions();
       toast({
         title: 'Subscription updated',
-        description: 'Your changes have been saved.',
+        description: `Your changes have been saved.${syncNote}`,
       });
     } catch (error) {
       console.error('Failed to update subscription:', error);
       toast({
         title: 'Error',
         description: 'Failed to update the subscription.',
+        variant: 'destructive',
+      });
+    }
+  }, [toast, fetchSubscriptions]);
+
+  const syncLinkedFund = useCallback(async (subscriptionId: string) => {
+    try {
+      const res = await SubscriptionService.syncLinkedSinkingFund(subscriptionId);
+      if (res.synced) {
+        toast({
+          title: 'Sinking Fund synced',
+          description: `Updated "${res.fundName}" to match subscription cost, date, and status.`,
+        });
+      }
+      return res.synced;
+    } catch (error) {
+      console.error('Failed to sync linked sinking fund:', error);
+      toast({
+        title: 'Error',
+        description: 'Could not sync the linked Sinking Fund.',
+        variant: 'destructive',
+      });
+      return false;
+    }
+  }, [toast]);
+
+  const markRenewedWithFund = useCallback(async (options: {
+    item: SubscriptionItem;
+    subItemId?: string;
+    withdrawFromFund: boolean;
+    advanceFundDueDate: boolean;
+  }) => {
+    try {
+      const result = await SubscriptionService.renewSubscriptionWithSinkingFund({
+        subscriptionId: options.item.id,
+        subItemId: options.subItemId,
+        withdrawFromFund: options.withdrawFromFund,
+        advanceFundDueDate: options.advanceFundDueDate,
+      });
+      await fetchSubscriptions();
+      const targetName = result.subItemName
+        ? `${options.item.serviceName} — ${result.subItemName}`
+        : options.item.serviceName;
+      const fundSuffix =
+        options.withdrawFromFund && result.fundName
+          ? ` and updated Sinking Fund "${result.fundName}"`
+          : '';
+      toast({
+        title: 'Marked as renewed',
+        description: `${targetName} advanced to ${result.nextRenewalDate}${fundSuffix}.`,
+      });
+    } catch (error) {
+      console.error('Failed to renew subscription with fund:', error);
+      toast({
+        title: 'Error',
+        description: 'Failed to complete renewal.',
         variant: 'destructive',
       });
     }
@@ -113,6 +180,8 @@ export function useSubscriptions() {
     addSubscription,
     updateSubscription,
     markRenewed,
+    markRenewedWithFund,
+    syncLinkedFund,
     deleteSubscription,
     fetchSubscriptions,
   };

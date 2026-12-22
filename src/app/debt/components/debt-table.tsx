@@ -112,8 +112,10 @@ function SortableDebtRow({ debt, onEdit, onDelete, onTogglePaid, onToggleSchedul
   const plannedPayment = debt.plannedPayment;
   const dueDate = debt.dueDate;
   const isPaid = debt.paid;
+  const isScheduled = debt.scheduled ?? false;
   const interestRate = debt.interestRate;
   const isArchived = debt.archived === true;
+  const highlightPlannedPayment = (plannedPayment || 0) > 0 && !isScheduled && !isPaid;
 
   return (
     <TableRow ref={setNodeRef} style={style} {...attributes} className={cn(isPaid && "bg-accent/30 text-muted-foreground", isArchived && "border-l-4 border-l-amber-500 bg-amber-50/20")}>
@@ -147,7 +149,22 @@ function SortableDebtRow({ debt, onEdit, onDelete, onTogglePaid, onToggleSchedul
         {columnVisibility.balance && <TableCell className="text-right">{formatCurrency(balance || 0)}</TableCell>}
         {columnVisibility.interestRate && <TableCell className="text-right">{interestRate ? `${interestRate}%` : '-'}</TableCell>}
         {columnVisibility.minimumPayment && <TableCell className="text-right">{formatCurrency(minPayment || 0)}</TableCell>}
-        {columnVisibility.plannedPayment && <TableCell className="text-right font-bold">{formatCurrency(plannedPayment || 0)}</TableCell>}
+        {columnVisibility.plannedPayment && (
+          <TableCell
+            className={cn(
+              'text-right font-bold transition-colors',
+              highlightPlannedPayment &&
+                'bg-emerald-100/90 text-emerald-950 dark:bg-emerald-900/40 dark:text-emerald-200'
+            )}
+            title={
+              highlightPlannedPayment
+                ? 'Planned payment entered — check Scheduled once scheduled'
+                : undefined
+            }
+          >
+            {formatCurrency(plannedPayment || 0)}
+          </TableCell>
+        )}
         {columnVisibility.dueDate && <TableCell>{dueDate ? format(parseDate(dueDate), 'PPP') : '-'}</TableCell>}
         {columnVisibility.actions && <TableCell className="text-right">
         <div className="flex justify-end gap-1">

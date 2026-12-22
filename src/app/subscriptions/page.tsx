@@ -37,6 +37,7 @@ import { SinkingFundReservePanel } from './components/sinking-fund-reserve-panel
 import { SubscriptionForm } from './components/subscription-form';
 import { LinkSinkingFundDialog } from './components/link-sinking-fund-dialog';
 import { CalendarSyncDialog } from './components/calendar-sync-dialog';
+import { RenewSubscriptionDialog } from './components/renew-subscription-dialog';
 import { getEffectiveStatus, getSubscriptionCategoryLabel } from './lib/subscription-utils';
 
 export default function SubscriptionsPage() {
@@ -46,6 +47,8 @@ export default function SubscriptionsPage() {
     addSubscription,
     updateSubscription,
     markRenewed,
+    markRenewedWithFund,
+    syncLinkedFund,
     deleteSubscription,
   } = useSubscriptions();
   const { accounts } = useAccountDetails();
@@ -56,6 +59,10 @@ export default function SubscriptionsPage() {
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<SubscriptionItem | null>(null);
   const [linkingItem, setLinkingItem] = useState<SubscriptionItem | null>(null);
+  const [renewingTarget, setRenewingTarget] = useState<{
+    item: SubscriptionItem;
+    subItemId?: string;
+  } | null>(null);
   const [isCalendarSyncOpen, setIsCalendarSyncOpen] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
 
@@ -98,6 +105,16 @@ export default function SubscriptionsPage() {
       }, {} as Record<string, SavingsItem>),
     [savingsItems]
   );
+
+  const fundLinkCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const sub of subscriptions) {
+      if (sub.sinkingFundId) {
+        counts[sub.sinkingFundId] = (counts[sub.sinkingFundId] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [subscriptions]);
 
   const categoryOptions = useMemo(() => {
     const counts = new Map<string, number>();
@@ -147,7 +164,52 @@ export default function SubscriptionsPage() {
   const handleTogglePause = async (item: SubscriptionItem) => {
     const current = getEffectiveStatus(item);
     const nextStatus = current === 'paused' || current === 'cancelled' ? 'active' : 'paused';
-    await updateSubscription(item.id, { status: nextStatus });
+    const isOneToOne =
+      Boolean(item.sinkingFundId) && (fundLinkCounts[item.sinkingFundId!] || 0) === 1;
+    await updateSubscription(item.id, { status: nextStatus }, { syncLinkedFund: isOneToOne });
+    if (isOneToOne) {
+      await loadSavingsItems();
+    }
+  };
+
+  const handleUpdateSubscription = async (
+    id: string,
+    itemData: Partial<Omit<SubscriptionItem, 'id'>>,
+    options?: { syncLinkedFund?: boolean }
+  ) => {
+    await updateSubscription(id, itemData, options);
+    if (options?.syncLinkedFund) {
+      await loadSavingsItems();
+    }
+  };
+
+  const handleMarkRenewedRequest = async (item: SubscriptionItem, subItemId?: string) => {
+    if (item.sinkingFundId && savingsMap[item.sinkingFundId]) {
+      setRenewingTarget({ item, subItemId });
+      return;
+    }
+    await markRenewed(item, subItemId);
+  };
+
+  const handleConfirmRenewWithFund = async (options: {
+    withdrawFromFund: boolean;
+    advanceFundDueDate: boolean;
+  }) => {
+    if (!renewingTarget) return;
+    await markRenewedWithFund({
+      item: renewingTarget.item,
+      subItemId: renewingTarget.subItemId,
+      withdrawFromFund: options.withdrawFromFund,
+      advanceFundDueDate: options.advanceFundDueDate,
+    });
+    await loadSavingsItems();
+  };
+
+  const handleSyncFund = async (subscriptionId: string) => {
+    const synced = await syncLinkedFund(subscriptionId);
+    if (synced) {
+      await loadSavingsItems();
+    }
   };
 
   const handleLinkFund = async (subscriptionId: string, sinkingFundId: string | null) => {
@@ -155,6 +217,16 @@ export default function SubscriptionsPage() {
       sinkingFundId,
       ...(sinkingFundId ? { includeInSinkingFund: true } : {}),
     });
+    await loadSavingsItems();
+  };
+
+  const handleBulkLinkToFund = async (subscriptionIds: string[], sinkingFundId: string) => {
+    await Promise.all(
+      subscriptionIds.map(id =>
+        updateSubscription(id, { sinkingFundId, includeInSinkingFund: true })
+      )
+    );
+    await loadSavingsItems();
   };
 
   return (
@@ -240,7 +312,7 @@ export default function SubscriptionsPage() {
           accountMap={accountMap}
           categoryMap={categoryMap}
           exchangeRate={exchangeRate}
-          onMarkRenewed={markRenewed}
+          onMarkRenewed={handleMarkRenewedRequest}
           onEdit={handleEdit}
         />
 
@@ -273,7 +345,7 @@ export default function SubscriptionsPage() {
               savingsMap={savingsMap}
               exchangeRate={exchangeRate}
               onEdit={handleEdit}
-              onMarkRenewed={markRenewed}
+              onMarkRenewed={handleMarkRenewedRequest}
               onTogglePause={handleTogglePause}
               onOpenLinkDialog={setLinkingItem}
               onDelete={deleteSubscription}
@@ -286,7 +358,7 @@ export default function SubscriptionsPage() {
               accountMap={accountMap}
               categoryMap={categoryMap}
               exchangeRate={exchangeRate}
-              onMarkRenewed={markRenewed}
+              onMarkRenewed={handleMarkRenewedRequest}
               onEdit={handleEdit}
             />
           </TabsContent>
@@ -295,9 +367,13 @@ export default function SubscriptionsPage() {
             <SinkingFundReservePanel
               subscriptions={visibleSubscriptions}
               savingsMap={savingsMap}
+              fundLinkCounts={fundLinkCounts}
               exchangeRate={exchangeRate}
               onOpenLinkDialog={setLinkingItem}
               onEdit={handleEdit}
+              onSyncFund={handleSyncFund}
+              onBulkLinkToFund={handleBulkLinkToFund}
+              onSinkingFundsChanged={loadSavingsItems}
             />
           </TabsContent>
         </Tabs>
@@ -307,9 +383,10 @@ export default function SubscriptionsPage() {
         open={isFormOpen}
         onOpenChange={handleFormOpenChange}
         addSubscription={addSubscription}
-        updateSubscription={updateSubscription}
+        updateSubscription={handleUpdateSubscription}
         editingItem={editingItem}
         savingsItems={savingsItems}
+        fundLinkCounts={fundLinkCounts}
       />
 
       <LinkSinkingFundDialog
@@ -319,6 +396,27 @@ export default function SubscriptionsPage() {
         savingsItems={savingsItems}
         onLink={handleLinkFund}
         onSinkingFundsChanged={loadSavingsItems}
+      />
+
+      <RenewSubscriptionDialog
+        open={Boolean(renewingTarget)}
+        onOpenChange={(open) => !open && setRenewingTarget(null)}
+        subscription={renewingTarget?.item || null}
+        subItem={
+          renewingTarget?.subItemId
+            ? renewingTarget.item.subItems?.find(si => si.id === renewingTarget.subItemId)
+            : undefined
+        }
+        linkedFund={
+          renewingTarget?.item.sinkingFundId
+            ? savingsMap[renewingTarget.item.sinkingFundId] || null
+            : null
+        }
+        isSharedPool={
+          Boolean(renewingTarget?.item.sinkingFundId) &&
+          (fundLinkCounts[renewingTarget!.item.sinkingFundId!] || 0) > 1
+        }
+        onConfirm={handleConfirmRenewWithFund}
       />
 
       <CalendarSyncDialog

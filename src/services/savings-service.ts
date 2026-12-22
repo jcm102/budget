@@ -472,7 +472,7 @@ export async function fundSinkingFund(fundId: string, amount: number, notes: str
       date: new Date().toISOString(),
     });
     transaction.set(budgetTxRef, {
-      date: new Date().toISOString().split('T')[0],
+      date: format(new Date(), 'yyyy-MM-dd'),
       amount: amountCAD,
       description: `Funded Sinking Fund: ${fundDoc.data()?.name}`,
       notes,
@@ -514,7 +514,7 @@ export async function withdrawFromSinkingFund(fundId: string, amount: number, no
       date: new Date().toISOString(),
     });
     transaction.set(budgetTxRef, {
-      date: new Date().toISOString().split('T')[0],
+      date: format(new Date(), 'yyyy-MM-dd'),
       amount: -amountCAD,
       description: `Withdrew from Sinking Fund: ${fundDoc.data()?.name}`,
       notes,
@@ -527,10 +527,12 @@ export async function withdrawFromSinkingFund(fundId: string, amount: number, no
       }]
     });
   });
+  await syncSinkingFundsBudget();
 }
 
 export async function resetSinkingFund(fundId: string): Promise<void> {
   await db.collection(SAVINGS_COLLECTION).doc(fundId).update({ amount: 0 });
+  await syncSinkingFundsBudget();
 }
 
 export async function transferSinkingFund(fromId: string, toId: string, amount: number): Promise<void> {
@@ -544,6 +546,7 @@ export async function transferSinkingFund(fromId: string, toId: string, amount: 
     transaction.update(fromRef, { amount: (fromDoc.data()?.amount || 0) - amount });
     transaction.update(toRef, { amount: (toDoc.data()?.amount || 0) + amount });
   });
+  await syncSinkingFundsBudget();
 }
 
 export async function getSavingsItemById(id: string): Promise<SavingsItem | null> {

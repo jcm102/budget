@@ -8,11 +8,15 @@ import type {
   SubscriptionSubItem,
   MonthlyBudgetItem,
   SubscriptionBillingFrequency,
+  SavingsItem,
+  SavingsRecurrence,
 } from '@/types';
 import * as SettingsService from '@/services/settings-service';
+import * as SavingsService from '@/services/savings-service';
 
 const SUBSCRIPTION_COLLECTION = 'subscriptions';
 const MONTHLY_BUDGET_ITEMS_COLLECTION = 'monthly-budget-items';
+const SAVINGS_COLLECTION = 'sinking-funds';
 
 function parseLocalDate(dateStr: string): Date {
   if (!dateStr) return new Date();
@@ -156,9 +160,12 @@ async function updateMonthlyBudget(
   oldSubscriptionData?: SubscriptionItem
 ) {
   const currentMonth = format(new Date(), 'yyyy-MM');
+  // Prevent Monthly Budget double-counting: if a subscription is linked to a Sinking Fund,
+  // its monthly reserve is already included in the Sinking Funds budget category.
   const shouldIncludeInBudget =
     subscription !== null &&
     Boolean(subscription.budgetCategoryId) &&
+    !subscription.sinkingFundId &&
     isBillableStatus(subscription.status);
 
   const sameBudgetDoc =
@@ -336,6 +343,171 @@ export async function renewSubscription(
   });
 
   return { nextRenewalDate };
+}
+
+function mapFrequencyToRecurrence(freq: SubscriptionBillingFrequency): SavingsRecurrence {
+  switch (freq) {
+    case 'Quarterly':
+      return 'Quarterly';
+    case 'Semi-Annually':
+      return 'Semi-Annually';
+    case 'Annually':
+      return 'Annually';
+    case 'Bi-Annually':
+      return 'Bi-Annually';
+    default:
+      return 'None';
+  }
+}
+
+export async function syncLinkedSinkingFund(subscriptionId: string): Promise<{ synced: boolean; fundName?: string }> {
+  const subSnap = await db.collection(SUBSCRIPTION_COLLECTION).doc(subscriptionId).get();
+  if (!subSnap.exists) throw new Error('Subscription not found');
+  const sub = { id: subSnap.id, ...subSnap.data() } as SubscriptionItem;
+
+  if (!sub.sinkingFundId) {
+    return { synced: false };
+  }
+
+  // Only auto-sync 1:1 linked funds (don't overwrite shared pool funds)
+  const linkedSubsSnap = await db
+    .collection(SUBSCRIPTION_COLLECTION)
+    .where('sinkingFundId', '==', sub.sinkingFundId)
+    .get();
+
+  if (linkedSubsSnap.size > 1) {
+    return { synced: false };
+  }
+
+  const fundRef = db.collection(SAVINGS_COLLECTION).doc(sub.sinkingFundId);
+  const fundSnap = await fundRef.get();
+  if (!fundSnap.exists) {
+    return { synced: false };
+  }
+
+  const fund = fundSnap.data() as SavingsItem;
+  const taxMult = getTaxMultiplier(sub);
+  const isMulti = Array.isArray(sub.subItems) && sub.subItems.length > 0;
+  const targetStatus = isBillableStatus(sub.status) ? 'active' : 'inactive';
+  const todayStr = format(new Date(), 'yyyy-MM-dd');
+
+  if (isMulti) {
+    const activeSubs = sub.subItems!.filter(si => isBillableStatus(si.status));
+    const monthlyNative = activeSubs.reduce(
+      (sum, si) => sum + getMonthlyCostFromAmount(si.cost * taxMult, si.billingFrequency),
+      0
+    );
+    const annualNative = monthlyNative * 12;
+
+    await fundRef.update({
+      currency: sub.currency || 'CAD',
+      exchangeRateType: sub.exchangeRateType || 'current',
+      isCustomGoal: true,
+      goal: Math.round(monthlyNative * 100) / 100,
+      totalCost: Math.round(annualNative * 100) / 100,
+      status: targetStatus,
+      ...(targetStatus === 'active' && !fund.activatedAt ? { activatedAt: todayStr } : {}),
+    });
+  } else {
+    const totalCostWithTax = Math.round(sub.cost * taxMult * 100) / 100;
+    await fundRef.update({
+      currency: sub.currency || 'CAD',
+      exchangeRateType: sub.exchangeRateType || 'current',
+      totalCost: totalCostWithTax,
+      dueDate: sub.nextRenewalDate || null,
+      recurrence: mapFrequencyToRecurrence(sub.billingFrequency),
+      status: targetStatus,
+      ...(targetStatus === 'active' && !fund.activatedAt ? { activatedAt: todayStr } : {}),
+    });
+  }
+
+  await SavingsService.syncSinkingFundsBudget();
+  return { synced: true, fundName: fund.name };
+}
+
+export async function renewSubscriptionWithSinkingFund(options: {
+  subscriptionId: string;
+  subItemId?: string;
+  withdrawFromFund: boolean;
+  advanceFundDueDate: boolean;
+}): Promise<{ nextRenewalDate: string; subItemName?: string; withdrawnAmount?: number; fundName?: string }> {
+  const { subscriptionId, subItemId, withdrawFromFund, advanceFundDueDate } = options;
+
+  const subRef = db.collection(SUBSCRIPTION_COLLECTION).doc(subscriptionId);
+  const subSnap = await subRef.get();
+  if (!subSnap.exists) throw new Error('Subscription not found');
+  const sub = { id: subSnap.id, ...subSnap.data() } as SubscriptionItem;
+
+  // 1. Advance the subscription (or sub-item) renewal date
+  const renewResult = await renewSubscription(subscriptionId, subItemId);
+
+  if (!sub.sinkingFundId) {
+    return renewResult;
+  }
+
+  const fundRef = db.collection(SAVINGS_COLLECTION).doc(sub.sinkingFundId);
+  const fundSnap = await fundRef.get();
+  if (!fundSnap.exists) {
+    return renewResult;
+  }
+  const fund = { id: fundSnap.id, ...fundSnap.data() } as SavingsItem;
+
+  const currentRate = await SettingsService.getExchangeRate();
+  const taxMult = getTaxMultiplier(sub);
+  const targetSubItem = subItemId ? sub.subItems?.find(si => si.id === subItemId) : undefined;
+  const baseCost = targetSubItem ? targetSubItem.cost : sub.cost;
+  const renewalCostSubCurrency = Math.round(baseCost * taxMult * 100) / 100;
+
+  let withdrawnAmount: number | undefined;
+
+  // 2. Optionally withdraw renewal cost from the linked Sinking Fund (converting currency if needed)
+  if (withdrawFromFund && renewalCostSubCurrency > 0) {
+    const subCurrency = sub.currency || 'CAD';
+    const fundCurrency = fund.currency || 'CAD';
+    let amountInFundCurrency = renewalCostSubCurrency;
+
+    if (subCurrency !== fundCurrency) {
+      const subRate = getExchangeRate(sub, currentRate);
+      const fundRate =
+        fundCurrency === 'USD'
+          ? (fund.exchangeRateType === '5year' ? 1.3344 : fund.exchangeRateType === '10year' ? 1.3260 : currentRate)
+          : 1;
+      const cadAmount = subCurrency === 'USD' ? renewalCostSubCurrency * subRate : renewalCostSubCurrency;
+      amountInFundCurrency = fundCurrency === 'USD' ? cadAmount / fundRate : cadAmount;
+    }
+
+    withdrawnAmount = Math.round(amountInFundCurrency * 100) / 100;
+    const noteLabel = targetSubItem
+      ? `Renewed subscription: ${sub.serviceName} — ${targetSubItem.name}`
+      : `Renewed subscription: ${sub.serviceName}`;
+
+    await SavingsService.withdrawFromSinkingFund(fund.id, withdrawnAmount, noteLabel);
+  }
+
+  // 3. Optionally advance linked 1:1 fund's due date & archive previous cycle
+  if (advanceFundDueDate && !subItemId) {
+    const todayStr = format(new Date(), 'yyyy-MM-dd');
+    const previousCycles = Array.isArray(fund.previousCycles) ? [...fund.previousCycles] : [];
+    if (fund.dueDate && fund.totalCost) {
+      previousCycles.push({
+        dueDate: fund.dueDate,
+        totalCost: fund.totalCost,
+        goal: fund.goal ?? null,
+      });
+    }
+    await fundRef.update({
+      dueDate: renewResult.nextRenewalDate,
+      activatedAt: todayStr,
+      previousCycles,
+    });
+    await SavingsService.syncSinkingFundsBudget();
+  }
+
+  return {
+    ...renewResult,
+    withdrawnAmount,
+    fundName: fund.name,
+  };
 }
 
 export async function deleteSubscription(id: string): Promise<void> {
