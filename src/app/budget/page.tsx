@@ -8,7 +8,7 @@ import { useState, useMemo, useEffect, useCallback } from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { IncomeTable } from '@/app/budget/components/income-table';
 import { PaPaymentsTable } from '@/app/budget/components/pa-payments-table';
-import { PaPaymentsCcTable } from '@/app/budget/components/pa-payments-cc-table';
+import { PaPaymentsCcTable, computeCcPapRows, isCcPapPaymentMethod } from '@/app/budget/components/pa-payments-cc-table';
 import { TransfersTable } from '@/app/budget/components/transfers-table';
 import { Skeleton } from '@/components/ui/skeleton';
 import { DebtPaymentsTable } from '@/app/budget/components/debt-payments-table';
@@ -18,8 +18,11 @@ import { format, addMonths, subMonths, parse } from 'date-fns';
 import { Input } from '@/components/ui/input';
 import { useAccountDetails } from '@/hooks/use-transferees';
 import { useDebt } from '@/app/debt/hooks/use-debt';
+import { useMonthlyBudget } from '@/app/monthly-budget/hooks/use-monthly-budget';
+import { useTransactions } from '@/app/monthly-budget/hooks/use-transactions';
 import { useToast } from '@/hooks/use-toast';
 import * as SettingsService from '@/services/settings-service';
+import { cn } from '@/lib/utils';
 
 const formatCurrency = (amount: number) => {
     return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amount);
@@ -27,9 +30,20 @@ const formatCurrency = (amount: number) => {
 
 export default function BudgetPage() {
   const [selectedMonthString, setSelectedMonthString] = useState(() => format(new Date(), 'yyyy-MM'));
+  const [activeTab, setActiveTab] = useState('income');
   const { budgetItems, updateBudgetItem, deleteBudgetItem, toggleBudgetItemCompleted, isLoading, fetchBudgetItems } = useBudget(selectedMonthString);
   const { accounts, isLoading: isLoadingAccounts } = useAccountDetails();
   const { debts, isLoading: isLoadingDebts } = useDebt();
+  const {
+    budgetItems: monthlyBudgetItems,
+    categories: budgetCategories,
+    isLoading: isLoadingMonthlyBudget,
+  } = useMonthlyBudget(selectedMonthString);
+  const {
+    transactions: monthTransactions,
+    fetchTransactions,
+    isLoading: isLoadingTransactions,
+  } = useTransactions(selectedMonthString);
   const { toast } = useToast();
 
   const [savedKeyAccountIds, setSavedKeyAccountIds] = useState<string[] | null>(null);
@@ -138,15 +152,49 @@ export default function BudgetPage() {
     setSelectedMonthString(format(addMonths(d, 1), 'yyyy-MM'));
   };
 
+  const handleRefreshAll = useCallback(() => {
+    fetchBudgetItems();
+    fetchTransactions();
+  }, [fetchBudgetItems, fetchTransactions]);
+
   const totalIncome = budgetItems.filter(i => i.type === 'Income' && !i.isNextMonthView).reduce((acc, i) => acc + i.amount, 0);
   const totalDebtPayments = budgetItems.filter(i => i.type === 'Debt Payments' && !i.isNextMonthView).reduce((acc, i) => acc + i.amount, 0);
   const totalTransfers = budgetItems.filter(i => i.type === 'Transfers' && !i.isNextMonthView).reduce((acc, i) => acc + i.amount, 0);
-  const remainingPAPayments = budgetItems
-    .filter(i => i.type === 'Pre-Authorized Payments' && !i.completed && !i.isNextMonthView)
-    .reduce((acc, i) => acc + i.amount, 0);
+
+  const remainingPAPayments = useMemo(() => {
+    const catById = new Map(budgetCategories.map(c => [c.id, c]));
+    const isLinkedToCcPap = (categoryId?: string | null) => {
+      if (!categoryId) return false;
+      let current = catById.get(categoryId);
+      let guard = 0;
+      while (current && guard < 10) {
+        if (current.paymentMethod && current.paymentMethod !== 'none' && current.paymentMethod !== 'undefined') {
+          return isCcPapPaymentMethod(current.paymentMethod);
+        }
+        current = current.parentId ? catById.get(current.parentId) : undefined;
+        guard++;
+      }
+      return false;
+    };
+
+    return budgetItems
+      .filter(
+        i =>
+          i.type === 'Pre-Authorized Payments' &&
+          !i.completed &&
+          !i.isNextMonthView &&
+          !isLinkedToCcPap(i.budgetCategoryId)
+      )
+      .reduce((acc, i) => acc + i.amount, 0);
+  }, [budgetItems, budgetCategories]);
+
+  const remainingPaCcPayments = useMemo(() => {
+    const ccRows = computeCcPapRows(budgetCategories, monthlyBudgetItems, monthTransactions);
+    return ccRows.reduce((acc, row) => acc + row.remaining, 0);
+  }, [budgetCategories, monthlyBudgetItems, monthTransactions]);
 
   const renderSummarySkeleton = () => (
-    Array.from({ length: 4 }).map((_, i) => (
+    Array.from({ length: 5 }).map((_, i) => (
       <div key={i} className="p-4 border rounded-lg bg-card">
         <Skeleton className="h-5 w-24 mb-2" />
         <Skeleton className="h-7 w-32" />
@@ -177,7 +225,7 @@ export default function BudgetPage() {
         </div>
 
         <div className="flex gap-2">
-            <Button variant="outline" onClick={() => fetchBudgetItems()}>
+            <Button variant="outline" onClick={handleRefreshAll}>
                 <RefreshCw className="mr-2 h-4 w-4" />
                 Refresh
             </Button>
@@ -190,25 +238,64 @@ export default function BudgetPage() {
       <main className="space-y-8">
         <div>
             <h2 className="text-3xl font-bold font-headline text-primary mb-6">Budget Overview for {selectedMonthLabel}</h2>
-             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-                {isLoading ? renderSummarySkeleton() : (
+             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-8">
+                {isLoading || isLoadingMonthlyBudget || isLoadingTransactions ? renderSummarySkeleton() : (
                     <>
-                        <div className="p-4 border rounded-lg bg-card">
-                            <h4 className="text-muted-foreground">Total Income</h4>
-                            <p className="text-2xl font-semibold">{formatCurrency(totalIncome)}</p>
-                        </div>
-                        <div className="p-4 border rounded-lg bg-card">
-                            <h4 className="text-muted-foreground">Total Debt Payments</h4>
-                            <p className="text-2xl font-semibold">{formatCurrency(totalDebtPayments)}</p>
-                        </div>
-                         <div className="p-4 border rounded-lg bg-card">
-                            <h4 className="text-muted-foreground">Total Transfers</h4>
-                            <p className="text-2xl font-semibold">{formatCurrency(totalTransfers)}</p>
-                        </div>
-                        <div className="p-4 border rounded-lg bg-card">
-                            <h4 className="text-muted-foreground">Remaining PA (Chequing)</h4>
-                            <p className="text-2xl font-semibold">{formatCurrency(remainingPAPayments)}</p>
-                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setActiveTab('income')}
+                            className={cn(
+                                'p-4 border rounded-lg bg-card text-left transition-colors hover:bg-accent/50',
+                                activeTab === 'income' && 'border-primary/60 ring-1 ring-primary/20'
+                            )}
+                        >
+                            <h4 className="text-sm text-muted-foreground">Total Income</h4>
+                            <p className="text-2xl font-semibold mt-1">{formatCurrency(totalIncome)}</p>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setActiveTab('debt')}
+                            className={cn(
+                                'p-4 border rounded-lg bg-card text-left transition-colors hover:bg-accent/50',
+                                activeTab === 'debt' && 'border-primary/60 ring-1 ring-primary/20'
+                            )}
+                        >
+                            <h4 className="text-sm text-muted-foreground">Total Debt Payments</h4>
+                            <p className="text-2xl font-semibold mt-1">{formatCurrency(totalDebtPayments)}</p>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setActiveTab('pa')}
+                            className={cn(
+                                'p-4 border rounded-lg bg-card text-left transition-colors hover:bg-accent/50',
+                                activeTab === 'pa' && 'border-primary/60 ring-1 ring-primary/20'
+                            )}
+                        >
+                            <h4 className="text-sm text-muted-foreground">Remaining PA (Chequing)</h4>
+                            <p className="text-2xl font-semibold mt-1">{formatCurrency(remainingPAPayments)}</p>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setActiveTab('pa-cc')}
+                            className={cn(
+                                'p-4 border rounded-lg bg-card text-left transition-colors hover:bg-accent/50',
+                                activeTab === 'pa-cc' && 'border-primary/60 ring-1 ring-primary/20'
+                            )}
+                        >
+                            <h4 className="text-sm text-muted-foreground">Remaining PA (CC)</h4>
+                            <p className="text-2xl font-semibold mt-1">{formatCurrency(remainingPaCcPayments)}</p>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setActiveTab('transfers')}
+                            className={cn(
+                                'p-4 border rounded-lg bg-card text-left transition-colors hover:bg-accent/50',
+                                activeTab === 'transfers' && 'border-primary/60 ring-1 ring-primary/20'
+                            )}
+                        >
+                            <h4 className="text-sm text-muted-foreground">Total Transfers</h4>
+                            <p className="text-2xl font-semibold mt-1">{formatCurrency(totalTransfers)}</p>
+                        </button>
                     </>
                 )}
             </div>
@@ -284,7 +371,7 @@ export default function BudgetPage() {
                  onSave={handleSaveKeyAccounts}
              />
 
-              <Tabs defaultValue="income" className="w-full">
+              <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
                 <TabsList className="grid w-full grid-cols-2 sm:grid-cols-5 bg-secondary/50 mb-6 no-print h-auto">
                     <TabsTrigger value="income" className="py-2"><Banknote className="mr-2 h-4 w-4"/>Income</TabsTrigger>
                     <TabsTrigger value="debt" className="py-2"><Wallet className="mr-2 h-4 w-4"/>Debt Payments</TabsTrigger>
@@ -295,20 +382,20 @@ export default function BudgetPage() {
                 
                 <TabsContent value="income">
                     <h3 className="text-2xl font-bold font-headline text-primary mb-6">Income</h3>
-                    <IncomeTable month={selectedMonthString} onMutation={fetchBudgetItems} />
+                    <IncomeTable month={selectedMonthString} onMutation={handleRefreshAll} />
                 </TabsContent>
                 <TabsContent value="debt">
-                    <DebtPaymentsTable month={selectedMonthString} onMutation={fetchBudgetItems} />
+                    <DebtPaymentsTable month={selectedMonthString} onMutation={handleRefreshAll} />
                 </TabsContent>
                 <TabsContent value="pa">
-                    <PaPaymentsTable month={selectedMonthString} onMutation={fetchBudgetItems} />
+                    <PaPaymentsTable month={selectedMonthString} onMutation={handleRefreshAll} />
                 </TabsContent>
                 <TabsContent value="pa-cc">
-                    <PaPaymentsCcTable month={selectedMonthString} onMutation={fetchBudgetItems} />
+                    <PaPaymentsCcTable month={selectedMonthString} onMutation={handleRefreshAll} />
                 </TabsContent>
                 <TabsContent value="transfers">
                     <h3 className="text-2xl font-bold font-headline text-primary mb-6">Transfers</h3>
-                    <TransfersTable month={selectedMonthString} onMutation={fetchBudgetItems} />
+                    <TransfersTable month={selectedMonthString} onMutation={handleRefreshAll} />
                 </TabsContent>
             </Tabs>
         </div>

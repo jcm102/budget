@@ -35,7 +35,7 @@ export function isCcPapPaymentMethod(paymentMethod?: string | null): boolean {
   return (paymentMethod || '').trim().toLowerCase() === CC_PAP_ACCOUNT_NAME.toLowerCase();
 }
 
-interface CcPapRow {
+export interface CcPapRow {
   id: string;
   name: string;
   categoryId: string;
@@ -51,6 +51,133 @@ interface CcPapRow {
   categoryObj: Category;
   budgetItemObj: MonthlyBudgetItem | null;
   matchingTransactions: Transaction[];
+}
+
+export function computeCcPapRows(
+  categories: Category[],
+  monthlyBudgetItems: any[],
+  transactions: Transaction[]
+): CcPapRow[] {
+  const parentIdsWithChildren = new Set<string>();
+  categories.forEach(c => {
+    if (c.parentId && c.parentId !== 'null' && c.parentId !== 'undefined') {
+      parentIdsWithChildren.add(c.parentId);
+    }
+  });
+
+  const catById = new Map<string, Category>();
+  categories.forEach(c => catById.set(c.id, c));
+
+  const resolveCategoryPaymentMethod = (cat: Category): string => {
+    let current: Category | undefined = cat;
+    let guard = 0;
+    while (current && guard < 10) {
+      if (current.paymentMethod && current.paymentMethod !== 'none' && current.paymentMethod !== 'undefined') {
+        return current.paymentMethod;
+      }
+      current = current.parentId ? catById.get(current.parentId) : undefined;
+      guard++;
+    }
+    return '';
+  };
+
+  const result: CcPapRow[] = [];
+
+  for (const cat of categories) {
+    if (parentIdsWithChildren.has(cat.id)) continue;
+
+    const parentCat = cat.parentId ? catById.get(cat.parentId) : undefined;
+    const budgetItem =
+      monthlyBudgetItems.find(
+        item => item.categoryId === cat.id || item.category === cat.name
+      ) || null;
+    const catPm = resolveCategoryPaymentMethod(cat);
+    const breakdown: BudgetSubItem[] = Array.isArray(budgetItem?.breakdown)
+      ? budgetItem.breakdown
+      : [];
+
+    if (breakdown.length > 0) {
+      for (const sub of breakdown) {
+        const effectivePm =
+          sub.paymentMethod && sub.paymentMethod !== 'none' && sub.paymentMethod !== 'undefined'
+            ? sub.paymentMethod
+            : catPm;
+
+        if (!isCcPapPaymentMethod(effectivePm)) continue;
+
+        const matchingTxs = transactions.filter(tx =>
+          tx.splits?.some(
+            split => split.categoryId === cat.id && split.budgetItemName === sub.name
+          )
+        );
+
+        const actualSpent = matchingTxs.reduce((sum, tx) => {
+          const splitTotal = tx.splits
+            .filter(split => split.categoryId === cat.id && split.budgetItemName === sub.name)
+            .reduce((s, split) => s + split.amount, 0);
+          return sum + splitTotal;
+        }, 0);
+
+        const budgeted = Number(sub.amount) || 0;
+        const remaining = Math.max(0, budgeted - actualSpent);
+        const isPaid = budgeted > 0 ? actualSpent >= budgeted - 0.005 : matchingTxs.length > 0;
+
+        result.push({
+          id: `${cat.id}::${sub.name}`,
+          name: sub.name,
+          categoryId: cat.id,
+          categoryName: cat.name,
+          parentName: parentCat?.name || null,
+          budgeted,
+          actualSpent,
+          remaining,
+          isPaid,
+          isSubItem: true,
+          recurring: sub.recurring ?? true,
+          notes: sub.notes,
+          categoryObj: cat,
+          budgetItemObj: budgetItem,
+          matchingTransactions: matchingTxs,
+        });
+      }
+    } else {
+      if (!isCcPapPaymentMethod(catPm)) continue;
+      const budgeted = Number(budgetItem?.budgeted ?? budgetItem?.amount ?? 0) || 0;
+      const matchingTxs = transactions.filter(tx =>
+        tx.splits?.some(split => split.categoryId === cat.id)
+      );
+      const actualSpent = matchingTxs.reduce((sum, tx) => {
+        const splitTotal = tx.splits
+          .filter(split => split.categoryId === cat.id)
+          .reduce((s, split) => s + split.amount, 0);
+        return sum + splitTotal;
+      }, 0);
+
+      if (budgeted <= 0 && actualSpent <= 0) continue;
+
+      const remaining = Math.max(0, budgeted - actualSpent);
+      const isPaid = budgeted > 0 ? actualSpent >= budgeted - 0.005 : matchingTxs.length > 0;
+
+      result.push({
+        id: cat.id,
+        name: cat.name,
+        categoryId: cat.id,
+        categoryName: cat.name,
+        parentName: parentCat?.name || null,
+        budgeted,
+        actualSpent,
+        remaining,
+        isPaid,
+        isSubItem: false,
+        recurring: true,
+        categoryObj: cat,
+        budgetItemObj: budgetItem,
+        matchingTransactions: matchingTxs,
+      });
+    }
+  }
+
+  return result;
 }
 
 type SortKey = 'name' | 'categoryName' | 'budgeted' | 'actualSpent' | 'remaining';
@@ -93,129 +220,10 @@ function CcPapMonthTable({
     [accounts]
   );
 
-  const rows = useMemo<CcPapRow[]>(() => {
-    const parentIdsWithChildren = new Set<string>();
-    categories.forEach(c => {
-      if (c.parentId && c.parentId !== 'null' && c.parentId !== 'undefined') {
-        parentIdsWithChildren.add(c.parentId);
-      }
-    });
-
-    const catById = new Map<string, Category>();
-    categories.forEach(c => catById.set(c.id, c));
-
-    const resolveCategoryPaymentMethod = (cat: Category): string => {
-      let current: Category | undefined = cat;
-      let guard = 0;
-      while (current && guard < 10) {
-        if (current.paymentMethod && current.paymentMethod !== 'none' && current.paymentMethod !== 'undefined') {
-          return current.paymentMethod;
-        }
-        current = current.parentId ? catById.get(current.parentId) : undefined;
-        guard++;
-      }
-      return '';
-    };
-
-    const result: CcPapRow[] = [];
-
-    for (const cat of categories) {
-      // Skip container parent categories (only leaf categories hold actual budget items)
-      if (parentIdsWithChildren.has(cat.id)) continue;
-
-      const parentCat = cat.parentId ? catById.get(cat.parentId) : undefined;
-      const budgetItem =
-        monthlyBudgetItems.find(
-          item => item.categoryId === cat.id || item.category === cat.name
-        ) || null;
-      const catPm = resolveCategoryPaymentMethod(cat);
-      const breakdown: BudgetSubItem[] = Array.isArray(budgetItem?.breakdown)
-        ? budgetItem.breakdown
-        : [];
-
-      if (breakdown.length > 0) {
-        for (const sub of breakdown) {
-          const effectivePm =
-            sub.paymentMethod && sub.paymentMethod !== 'none' && sub.paymentMethod !== 'undefined'
-              ? sub.paymentMethod
-              : catPm;
-
-          if (!isCcPapPaymentMethod(effectivePm)) continue;
-
-          const matchingTxs = transactions.filter(tx =>
-            tx.splits?.some(
-              split => split.categoryId === cat.id && split.budgetItemName === sub.name
-            )
-          );
-
-          const actualSpent = matchingTxs.reduce((sum, tx) => {
-            const splitTotal = tx.splits
-              .filter(split => split.categoryId === cat.id && split.budgetItemName === sub.name)
-              .reduce((s, split) => s + split.amount, 0);
-            return sum + splitTotal;
-          }, 0);
-
-          const budgeted = Number(sub.amount) || 0;
-          const remaining = Math.max(0, budgeted - actualSpent);
-          const isPaid = budgeted > 0 ? actualSpent >= budgeted - 0.005 : matchingTxs.length > 0;
-
-          result.push({
-            id: `${cat.id}::${sub.name}`,
-            name: sub.name,
-            categoryId: cat.id,
-            categoryName: cat.name,
-            parentName: parentCat?.name || null,
-            budgeted,
-            actualSpent,
-            remaining,
-            isPaid,
-            isSubItem: true,
-            recurring: sub.recurring ?? true,
-            notes: sub.notes,
-            categoryObj: cat,
-            budgetItemObj: budgetItem,
-            matchingTransactions: matchingTxs,
-          });
-        }
-      } else {
-        if (!isCcPapPaymentMethod(catPm)) continue;
-        const budgeted = Number(budgetItem?.budgeted ?? budgetItem?.amount ?? 0) || 0;
-        const matchingTxs = transactions.filter(tx =>
-          tx.splits?.some(split => split.categoryId === cat.id)
-        );
-        const actualSpent = matchingTxs.reduce((sum, tx) => {
-          const splitTotal = tx.splits
-            .filter(split => split.categoryId === cat.id)
-            .reduce((s, split) => s + split.amount, 0);
-          return sum + splitTotal;
-        }, 0);
-
-        if (budgeted <= 0 && actualSpent <= 0) continue;
-
-        const remaining = Math.max(0, budgeted - actualSpent);
-        const isPaid = budgeted > 0 ? actualSpent >= budgeted - 0.005 : matchingTxs.length > 0;
-
-        result.push({
-          id: cat.id,
-          name: cat.name,
-          categoryId: cat.id,
-          categoryName: cat.name,
-          parentName: parentCat?.name || null,
-          budgeted,
-          actualSpent,
-          remaining,
-          isPaid,
-          isSubItem: false,
-          recurring: true,
-          categoryObj: cat,
-          budgetItemObj: budgetItem,
-          matchingTransactions: matchingTxs,
-        });
-      }
-    }
-
-    return result;
-  }, [categories, monthlyBudgetItems, transactions]);
+  const rows = useMemo<CcPapRow[]>(
+    () => computeCcPapRows(categories, monthlyBudgetItems, transactions),
+    [categories, monthlyBudgetItems, transactions]
+  );
 
   const sortedRows = useMemo(() => {
     const copy = [...rows];
