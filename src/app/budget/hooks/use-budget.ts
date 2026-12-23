@@ -53,7 +53,8 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
             forNextMonth: false,
             isNextMonthView: false,
             isVirtual: true,
-            debtId: debt.id
+            debtId: debt.id,
+            paymentMethod: debt.paymentMethod || null,
           } as any);
         });
 
@@ -71,7 +72,8 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
             forNextMonth: true,
             isNextMonthView: true,
             isVirtual: true,
-            debtId: debt.id
+            debtId: debt.id,
+            paymentMethod: debt.paymentMethod || null,
           } as any);
         });
 

@@ -46,6 +46,7 @@ export interface Debt {
   order: number;
   interestRate: number;
   debtType?: DebtType;
+  paymentMethod?: string | null;
   // Current Month
   balance: number;
   minimumPayment: number;
@@ -103,6 +104,7 @@ export interface BudgetItem {
   splits?: TransactionSplit[];
   transactionId?: string | null;
   scheduled?: boolean;
+  paymentMethod?: string | null;
 }
 
 export interface Category {

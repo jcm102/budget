@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import { format } from 'date-fns';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useForm } from 'react-hook-form';
 import * as z from 'zod';
@@ -16,6 +17,7 @@ import {
 import {
   Form,
   FormControl,
+  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -23,14 +25,14 @@ import {
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import type { Debt, DebtType } from '@/types';
+import type { AccountDetails, Debt, DebtType } from '@/types';
 import { Separator } from '@/components/ui/separator';
-import { ScrollArea } from '@/components/ui/scroll-area';
 
 const formSchema = z.object({
   name: z.string().min(2, 'Name must be at least 2 characters.'),
   interestRate: z.coerce.number().min(0, 'Interest rate must be a positive number.'),
   debtType: z.enum(['Credit Card', 'Loan', 'Line of Credit']),
+  paymentMethod: z.string().nullable().optional(),
   balance: z.coerce.number().min(0, 'Balance must be a positive number.'),
   minimumPayment: z.coerce.number().min(0, 'Minimum payment must be a positive number.'),
   plannedPayment: z.coerce.number().min(0, 'Planned payment must be a positive number.'),
@@ -43,15 +45,17 @@ type DebtFormProps = {
   addDebt: (debt: Omit<Debt, 'id' | 'order'>) => void;
   updateDebt: (id: string, debt: Partial<Omit<Debt, 'id' | 'order'>>) => void;
   editingDebt: Debt | null;
+  accounts: AccountDetails[];
 };
 
-export function DebtForm({ open, onOpenChange, addDebt, updateDebt, editingDebt }: DebtFormProps) {
+export function DebtForm({ open, onOpenChange, addDebt, updateDebt, editingDebt, accounts }: DebtFormProps) {
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
     defaultValues: {
       name: '',
       interestRate: 0,
       debtType: 'Credit Card',
+      paymentMethod: null,
       balance: 0,
       minimumPayment: 0,
       plannedPayment: 0,
@@ -66,17 +70,19 @@ export function DebtForm({ open, onOpenChange, addDebt, updateDebt, editingDebt 
           name: editingDebt.name,
           interestRate: editingDebt.interestRate || 0,
           debtType: editingDebt.debtType || 'Credit Card',
+          paymentMethod: editingDebt.paymentMethod || null,
           balance: editingDebt.balance || 0,
           minimumPayment: editingDebt.minimumPayment || 0,
           plannedPayment: editingDebt.plannedPayment || 0,
           dueDate: editingDebt.dueDate || '',
         });
       } else {
-        const today = new Date().toISOString().split('T')[0];
+        const today = format(new Date(), 'yyyy-MM-dd');
         form.reset({
           name: '',
           interestRate: 0,
           debtType: 'Credit Card',
+          paymentMethod: null,
           balance: 0,
           minimumPayment: 0,
           plannedPayment: 0,
@@ -90,6 +96,7 @@ export function DebtForm({ open, onOpenChange, addDebt, updateDebt, editingDebt 
     const submissionData = { 
         ...values, 
         debtType: values.debtType as DebtType,
+        paymentMethod: values.paymentMethod || null,
     };
 
     if (editingDebt) {
@@ -111,7 +118,7 @@ export function DebtForm({ open, onOpenChange, addDebt, updateDebt, editingDebt 
         </DialogHeader>
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
-            <ScrollArea className="h-[60vh] pr-6 -mr-6">
+            <div className="max-h-[65vh] overflow-y-auto pr-2">
                 <div className="space-y-4">
                     <div className="grid grid-cols-2 gap-4">
                     <FormField control={form.control} name="name" render={({ field }) => (
@@ -151,7 +158,31 @@ export function DebtForm({ open, onOpenChange, addDebt, updateDebt, editingDebt 
                         </FormItem>
                         )}
                     />
+                    <FormField control={form.control} name="paymentMethod" render={({ field }) => (
+                        <FormItem>
+                            <FormLabel>Payment Account</FormLabel>
+                            <Select
+                              value={field.value || 'none'}
+                              onValueChange={(val) => field.onChange(val === 'none' ? null : val)}
+                            >
+                                <FormControl>
+                                  <SelectTrigger><SelectValue placeholder="Manual / Default" /></SelectTrigger>
+                                </FormControl>
+                                <SelectContent>
+                                    <SelectItem value="none">Manual / Default</SelectItem>
+                                    {accounts.map(acc => (
+                                      <SelectItem key={acc.id} value={acc.name}>{acc.name}</SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                            <FormMessage />
+                        </FormItem>
+                        )}
+                    />
                     </div>
+                    <FormDescription className="text-xs -mt-2">
+                      Leave as <strong>Manual / Default</strong> if you pay this debt manually. Select an account (like <strong>Wealthsimple (CC PAP)</strong> or <strong>Wealthsimple Mastercard</strong>) to include it automatically in your Budget Overview account totals.
+                    </FormDescription>
 
                     <Separator />
                     <h4 className="text-md font-medium text-center">Monthly Plan details</h4>
@@ -211,7 +242,7 @@ export function DebtForm({ open, onOpenChange, addDebt, updateDebt, editingDebt 
                     )}
                     />
                 </div>
-            </ScrollArea>
+            </div>
             <DialogFooter>
               <Button type="submit">{editingDebt ? 'Save Changes' : 'Add Debt'}</Button>
             </DialogFooter>

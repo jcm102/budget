@@ -207,10 +207,13 @@ export function BudgetBreakdownForm({ open, onOpenChange, onSave, category, budg
                                 name={`breakdown.${index}.paymentMethod`}
                                 render={({ field }) => (
                                 <FormItem>
-                                    <FormLabel className="text-xs">Payment Account</FormLabel>
+                                    <FormLabel className="text-xs">
+                                      Payment Account {isWorksheetItem && <span className="text-[10px] text-muted-foreground font-normal">(Synced)</span>}
+                                    </FormLabel>
                                     <Select 
                                       value={field.value || 'none'} 
                                       onValueChange={(val) => field.onChange(val === 'none' ? null : val)}
+                                      disabled={isWorksheetItem}
                                     >
                                       <FormControl>
                                         <SelectTrigger className="h-9 text-xs">

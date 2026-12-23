@@ -59,6 +59,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Progress } from '@/components/ui/progress';
+import { Badge } from '@/components/ui/badge';
 import { DebtForm } from './debt-form';
 import { useDebt } from '../hooks/use-debt';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -163,6 +164,17 @@ function SortableDebtRow({ debt, onEdit, onDelete, onTogglePaid, onToggleSchedul
           </TableCell>
         )}
         {columnVisibility.debtType && <TableCell>{debt.debtType}</TableCell>}
+        {columnVisibility.paymentMethod && (
+          <TableCell>
+            {debt.paymentMethod ? (
+              <Badge variant="secondary" className="font-normal text-xs whitespace-nowrap">
+                {debt.paymentMethod}
+              </Badge>
+            ) : (
+              <span className="text-xs text-muted-foreground">Manual</span>
+            )}
+          </TableCell>
+        )}
         {columnVisibility.balance && <TableCell className="text-right">{formatCurrency(balance || 0)}</TableCell>}
         {columnVisibility.interestRate && <TableCell className="text-right">{interestRate ? `${interestRate}%` : '-'}</TableCell>}
         {columnVisibility.minimumPayment && <TableCell className="text-right">{formatCurrency(minPayment || 0)}</TableCell>}
@@ -316,9 +328,13 @@ export function DebtTable({ month, includeArchived, columnVisibility, columnConf
       const defaultCat = categories.find(c => c.name.toLowerCase() === targetCategoryName.toLowerCase());
       setPaymentCategoryId(defaultCat?.id || '');
       
-      // Select preferred transferee account as default source (prefer Libro Chequing)
+      // Select debt's linked paymentMethod account if configured, otherwise prefer Libro Chequing
       if (accounts.length > 0) {
-        const preferredAccount = 
+        const configuredAccount = debt.paymentMethod
+          ? accounts.find(acc => acc.name.toLowerCase() === debt.paymentMethod!.toLowerCase())
+          : undefined;
+        const preferredAccount =
+          configuredAccount ||
           accounts.find(acc => acc.name.toLowerCase() === 'libro chequing') ||
           accounts.find(acc => acc.name.toLowerCase().includes('libro chequing')) ||
           accounts.find(acc => acc.name.toLowerCase().includes('chequing')) ||
@@ -339,7 +355,11 @@ export function DebtTable({ month, includeArchived, columnVisibility, columnConf
     if (paymentConfirmDebt && accounts.length > 0) {
       const hasCurrent = accounts.some(acc => acc.id === paymentSourceAccountId);
       if (!hasCurrent) {
+        const configuredAccount = paymentConfirmDebt.paymentMethod
+          ? accounts.find(acc => acc.name.toLowerCase() === paymentConfirmDebt.paymentMethod!.toLowerCase())
+          : undefined;
         const preferredAccount =
+          configuredAccount ||
           accounts.find(acc => acc.name.toLowerCase() === 'libro chequing') ||
           accounts.find(acc => acc.name.toLowerCase().includes('libro chequing')) ||
           accounts.find(acc => acc.name.toLowerCase().includes('chequing')) ||
@@ -483,6 +503,7 @@ export function DebtTable({ month, includeArchived, columnVisibility, columnConf
     if (columnVisibility.paid) span++;
     if (columnVisibility.name) span++;
     if (columnVisibility.debtType) span++;
+    if (columnVisibility.paymentMethod) span++;
     return span + 1; // +1 for the drag handle column
   }
   
@@ -502,6 +523,7 @@ export function DebtTable({ month, includeArchived, columnVisibility, columnConf
         addDebt={addDebt}
         updateDebt={updateDebt}
         editingDebt={editingDebt}
+        accounts={accounts}
       />
 
       {paymentConfirmDebt && (

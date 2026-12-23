@@ -3,7 +3,8 @@
 import { db } from '@/lib/firebase-admin';
 import type { Debt, Category, DebtPlanSettings, PlannedAdjustment } from '@/types';
 import { createAutomatedBackup } from '@/services/backup-service';
-import { format, addMonths } from 'date-fns';
+import { syncWealthsimpleTransfer } from '@/services/savings-service';
+import { format, addMonths, parse } from 'date-fns';
 
 const DEBT_COLLECTION = 'debts';
 
@@ -95,6 +96,7 @@ export async function addDebt(debtData: Omit<Debt, 'id' | 'order'>, month: strin
     name: debtData.name,
     interestRate: debtData.interestRate || 0,
     debtType: debtData.debtType || 'Credit Card',
+    paymentMethod: debtData.paymentMethod || null,
     order: newOrder,
     archived: false
   };
@@ -112,6 +114,8 @@ export async function addDebt(debtData: Omit<Debt, 'id' | 'order'>, month: strin
   
   await docRef.collection('months').doc(month).set(monthlyData);
   await syncDebtPaymentsToMonthlyBudget(month);
+  const nextMonth = format(addMonths(parse(`${month}-01`, 'yyyy-MM-dd', new Date()), 1), 'yyyy-MM');
+  await syncDebtPaymentsToMonthlyBudget(nextMonth);
   
   return {
     id: docRef.id,
@@ -122,7 +126,7 @@ export async function addDebt(debtData: Omit<Debt, 'id' | 'order'>, month: strin
 
 export async function updateDebt(id: string, month: string, debtData: Partial<Omit<Debt, 'id' | 'order'>>): Promise<void> {
   const debtRef = db.collection(DEBT_COLLECTION).doc(id);
-  const baseFields = ['name', 'interestRate', 'debtType', 'archived'];
+  const baseFields = ['name', 'interestRate', 'debtType', 'paymentMethod', 'archived'];
   
   const baseUpdate: any = {};
   const monthlyUpdate: any = {};
@@ -143,10 +147,15 @@ export async function updateDebt(id: string, month: string, debtData: Partial<Om
     await debtRef.collection('months').doc(month).set(monthlyUpdate, { merge: true });
   }
 
-  const budgetImpactingFields = ['plannedPayment', 'minimumPayment', 'debtType', 'name', 'archived', 'balance'];
+  const budgetImpactingFields = ['plannedPayment', 'minimumPayment', 'debtType', 'paymentMethod', 'name', 'archived', 'balance'];
   const shouldSyncBudget = Object.keys(debtData).some(key => budgetImpactingFields.includes(key));
   if (shouldSyncBudget) {
     await syncDebtPaymentsToMonthlyBudget(month);
+    const nextMonthImpactingFields = ['minimumPayment', 'debtType', 'paymentMethod', 'name', 'archived', 'balance'];
+    if (Object.keys(debtData).some(key => nextMonthImpactingFields.includes(key))) {
+      const nextMonth = format(addMonths(parse(`${month}-01`, 'yyyy-MM-dd', new Date()), 1), 'yyyy-MM');
+      await syncDebtPaymentsToMonthlyBudget(nextMonth);
+    }
   }
 }
 
@@ -211,9 +220,27 @@ export async function syncDebtPaymentsToMonthlyBudget(month: string): Promise<vo
     const baseData = docSnap.data();
     const monthlyRef = docSnap.ref.collection('months').doc(month);
     const monthlySnap = await monthlyRef.get();
-    let monthlyData = {};
+    let monthlyData: Record<string, any> = {};
     if (monthlySnap.exists) {
       monthlyData = monthlySnap.data() || {};
+    } else {
+      // Fall back to latest prior month data (read-only) so future months stay synced immediately
+      const monthsSnap = await docSnap.ref.collection('months').get();
+      let latestPrevMonthData: Record<string, any> = {};
+      let latestMonthKey = '';
+      monthsSnap.forEach(mSnap => {
+        if (mSnap.id < month && mSnap.id > latestMonthKey) {
+          latestMonthKey = mSnap.id;
+          latestPrevMonthData = mSnap.data() || {};
+        }
+      });
+      if (latestMonthKey) {
+        monthlyData = {
+          balance: latestPrevMonthData.balance ?? baseData.balance ?? 0,
+          minimumPayment: latestPrevMonthData.minimumPayment ?? baseData.minimumPayment ?? 0,
+          plannedPayment: latestPrevMonthData.plannedPayment ?? baseData.plannedPayment ?? 0,
+        };
+      }
     }
     return {
       id: docSnap.id,
@@ -231,7 +258,7 @@ export async function syncDebtPaymentsToMonthlyBudget(month: string): Promise<vo
   const categoryMap = new Map<string, string>();
   budgetCategories.forEach(cat => categoryMap.set(cat.name, cat.id));
 
-  const categoryAggregates: Record<string, { total: number; breakdown: { name: string; amount: number; debtId?: string; isWorksheet?: boolean }[] }> = {};
+  const categoryAggregates: Record<string, { total: number; breakdown: { name: string; amount: number; paymentMethod?: string | null; debtId?: string; isWorksheet?: boolean; hasExplicitPaymentMethod?: boolean }[] }> = {};
 
   const today = new Date();
   const currentMonth = format(today, 'yyyy-MM');
@@ -259,8 +286,10 @@ export async function syncDebtPaymentsToMonthlyBudget(month: string): Promise<vo
     categoryAggregates[categoryId].breakdown.push({
       name: debt.name,
       amount,
+      paymentMethod: debt.paymentMethod ?? null,
       debtId: debt.id,
-      isWorksheet: true
+      isWorksheet: true,
+      hasExplicitPaymentMethod: debt.paymentMethod !== undefined,
     });
   }
 
@@ -285,9 +314,17 @@ export async function syncDebtPaymentsToMonthlyBudget(month: string): Promise<vo
       .get();
 
     let manualItems: any[] = [];
+    const existingPaymentMethodByDebtId = new Map<string, string | null>();
+    const existingPaymentMethodByName = new Map<string, string | null>();
     if (!budgetItemQuery.empty) {
       const existingData = budgetItemQuery.docs[0].data();
       if (Array.isArray(existingData.breakdown)) {
+        existingData.breakdown.forEach((item: any) => {
+          if (item.paymentMethod) {
+            if (item.debtId) existingPaymentMethodByDebtId.set(item.debtId, item.paymentMethod);
+            if (item.name) existingPaymentMethodByName.set(item.name, item.paymentMethod);
+          }
+        });
         manualItems = existingData.breakdown.filter((item: any) => {
           if (item.debtId && activeDebtIds.has(item.debtId)) return false;
           if (item.isWorksheet) return false;
@@ -297,7 +334,19 @@ export async function syncDebtPaymentsToMonthlyBudget(month: string): Promise<vo
       }
     }
 
-    const combinedBreakdown = [...aggregate.breakdown, ...manualItems];
+    const syncedBreakdown = aggregate.breakdown.map(({ hasExplicitPaymentMethod, ...item }) => {
+      const resolvedPaymentMethod = hasExplicitPaymentMethod
+        ? (item.paymentMethod ?? null)
+        : ((item.debtId && existingPaymentMethodByDebtId.get(item.debtId)) ||
+            existingPaymentMethodByName.get(item.name) ||
+            null);
+      return {
+        ...item,
+        paymentMethod: resolvedPaymentMethod,
+      };
+    });
+
+    const combinedBreakdown = [...syncedBreakdown, ...manualItems];
     const combinedTotal = combinedBreakdown.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
 
     const data = {
@@ -316,6 +365,8 @@ export async function syncDebtPaymentsToMonthlyBudget(month: string): Promise<vo
       await docRef.set(data, { merge: true });
     }
   }
+
+  await syncWealthsimpleTransfer(month);
 }
 
 export async function getPlanSettings(): Promise<DebtPlanSettings> {

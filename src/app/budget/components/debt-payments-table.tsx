@@ -115,7 +115,7 @@ function PaymentsTableContent({ items, isLoading, onEdit, onDelete, onToggleComp
     const renderLoadingSkeleton = () => (
         Array.from({ length: 3 }).map((_, i) => (
             <TableRow key={`skeleton-${i}`}>
-                <TableCell colSpan={6}><Skeleton className="h-8 w-full" /></TableCell>
+                <TableCell colSpan={7}><Skeleton className="h-8 w-full" /></TableCell>
             </TableRow>
         ))
     );
@@ -131,6 +131,7 @@ function PaymentsTableContent({ items, isLoading, onEdit, onDelete, onToggleComp
                         <TableRow>
                             <TableHead className="w-[50px]">Paid</TableHead>
                             <SortableHeader column="description" label="Description" sortConfig={sortConfig} requestSort={requestSort} />
+                            <TableHead>Payment Account</TableHead>
                             <SortableHeader column="date" label="Date" sortConfig={sortConfig} requestSort={requestSort} />
                             <TableHead>Frequency</TableHead>
                             <SortableHeader column="amount" label="Amount" sortConfig={sortConfig} requestSort={requestSort} className="text-right" />
@@ -152,6 +153,15 @@ function PaymentsTableContent({ items, isLoading, onEdit, onDelete, onToggleComp
                             </TableCell>
                             <TableCell className={cn("font-medium", item.completed && "line-through")}>
                                 {item.description} {item.isVirtual && <span className="ml-1 text-[10px] text-amber-600 font-semibold">(Live Worksheet)</span>}
+                            </TableCell>
+                            <TableCell>
+                                {item.paymentMethod ? (
+                                    <Badge variant="secondary" className="font-normal text-xs whitespace-nowrap">
+                                        {item.paymentMethod}
+                                    </Badge>
+                                ) : (
+                                    <span className="text-xs text-muted-foreground">Manual</span>
+                                )}
                             </TableCell>
                             <TableCell>{format(parseDate(item.date), 'PPP')}</TableCell>
                             <TableCell>
@@ -200,7 +210,7 @@ function PaymentsTableContent({ items, isLoading, onEdit, onDelete, onToggleComp
                         ))
                     ) : (
                         <TableRow>
-                        <TableCell colSpan={6} className="h-24 text-center">
+                        <TableCell colSpan={7} className="h-24 text-center">
                             No debt payments added yet.
                         </TableCell>
                         </TableRow>
@@ -209,12 +219,12 @@ function PaymentsTableContent({ items, isLoading, onEdit, onDelete, onToggleComp
                     {sortedItems.length > 0 && (
                         <TableFooter>
                                 <TableRow>
-                                    <TableCell colSpan={4} className="font-semibold text-right">Remaining</TableCell>
+                                    <TableCell colSpan={5} className="font-semibold text-right">Remaining</TableCell>
                                     <TableCell className="text-right font-semibold">{formatCurrency(remainingTotal)}</TableCell>
                                     <TableCell />
                                 </TableRow>
                                 <TableRow>
-                                    <TableCell colSpan={4} className="font-semibold text-right">Total</TableCell>
+                                    <TableCell colSpan={5} className="font-semibold text-right">Total</TableCell>
                                     <TableCell className="text-right font-semibold">{formatCurrency(total)}</TableCell>
                                     <TableCell />
                                 </TableRow>
