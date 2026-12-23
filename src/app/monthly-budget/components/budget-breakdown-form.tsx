@@ -27,8 +27,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Checkbox } from '@/components/ui/checkbox';
 import { Badge } from '@/components/ui/badge';
 import type { MonthlyBudgetItem, BudgetSubItem, Category, AccountDetails } from '@/types';
-import { PlusCircle, Trash2, ExternalLink } from 'lucide-react';
-import { ScrollArea } from '@/components/ui/scroll-area';
+import { PlusCircle, Trash2, ExternalLink, Calendar, X } from 'lucide-react';
 import { Separator } from '@/components/ui/separator';
 import { cn } from '@/lib/utils';
 
@@ -36,6 +35,7 @@ const breakdownItemSchema = z.object({
   name: z.string().min(1, 'Name is required.'),
   amount: z.coerce.number().min(0, 'Amount must be a positive number.'),
   paymentMethod: z.string().nullable().optional(),
+  paymentDate: z.string().nullable().optional(),
   recurring: z.boolean().optional(),
   defaultAmount: z.coerce.number().nullable().optional(),
   isOneTimeException: z.boolean().optional(),
@@ -48,6 +48,11 @@ const formSchema = z.object({
   breakdown: z.array(breakdownItemSchema),
 });
 
+export type PulledDateInfo = {
+  date: string;
+  source: string;
+};
+
 type BudgetBreakdownFormProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -55,9 +60,18 @@ type BudgetBreakdownFormProps = {
   category: Category | null;
   budgetItem: MonthlyBudgetItem | null;
   accounts: AccountDetails[];
+  pulledDates?: Record<string, PulledDateInfo>;
 };
 
-export function BudgetBreakdownForm({ open, onOpenChange, onSave, category, budgetItem, accounts }: BudgetBreakdownFormProps) {
+export function BudgetBreakdownForm({
+  open,
+  onOpenChange,
+  onSave,
+  category,
+  budgetItem,
+  accounts,
+  pulledDates,
+}: BudgetBreakdownFormProps) {
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
     defaultValues: {
@@ -79,6 +93,7 @@ export function BudgetBreakdownForm({ open, onOpenChange, onSave, category, budg
               name: item.name,
               amount: item.amount,
               paymentMethod: item.paymentMethod || null,
+              paymentDate: item.paymentDate ? item.paymentDate.split('T')[0] : null,
               recurring: item.recurring ?? true,
               defaultAmount: item.defaultAmount || null,
               isOneTimeException: hasException,
@@ -87,7 +102,7 @@ export function BudgetBreakdownForm({ open, onOpenChange, onSave, category, budg
               isWorksheet: !!(item as any).isWorksheet,
             };
           })
-        : [{ name: 'Default', amount: budgetItem?.budgeted || 0, paymentMethod: category.paymentMethod || null, recurring: true, defaultAmount: null, isOneTimeException: false, notes: '', debtId: undefined, isWorksheet: false }];
+        : [{ name: 'Default', amount: budgetItem?.budgeted || 0, paymentMethod: category.paymentMethod || null, paymentDate: null, recurring: true, defaultAmount: null, isOneTimeException: false, notes: '', debtId: undefined, isWorksheet: false }];
       form.reset({ breakdown: initialBreakdown });
     }
   }, [category, budgetItem, open, form]);
@@ -103,6 +118,7 @@ export function BudgetBreakdownForm({ open, onOpenChange, onSave, category, budg
           name: item.name,
           amount: Number(item.amount) || 0,
           paymentMethod: item.paymentMethod || null,
+          paymentDate: item.paymentDate ? item.paymentDate.split('T')[0] : null,
           recurring: item.recurring ?? true,
           defaultAmount: isException ? baseline : (Number(item.amount) || 0),
           notes: item.notes || '',
@@ -131,11 +147,11 @@ export function BudgetBreakdownForm({ open, onOpenChange, onSave, category, budg
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Edit Budget for &quot;{category?.name}&quot;</DialogTitle>
           <DialogDescription>
-            Break down your budget for this category into smaller items. The total will be your new budgeted amount.
+            Break down your budget into items. Leave Payment Date blank for variable or multi-purchase spending (like groceries or coffee).
           </DialogDescription>
         </DialogHeader>
 
@@ -160,13 +176,16 @@ export function BudgetBreakdownForm({ open, onOpenChange, onSave, category, budg
 
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
-             <ScrollArea className="h-64 pr-6">
+             <div className="max-h-[58vh] overflow-y-auto pr-2">
                 <div className="space-y-4">
                     {fields.map((field, index) => {
                       const isWorksheetItem = !!form.watch(`breakdown.${index}.isWorksheet`);
+                      const itemName = form.watch(`breakdown.${index}.name`) || '';
+                      const currentPaymentDate = form.watch(`breakdown.${index}.paymentDate`);
+                      const pulled = pulledDates?.[itemName.toLowerCase()] || pulledDates?.['*'];
                       return (
                       <div key={field.id} className={cn("flex flex-col gap-2.5 p-3 border rounded-lg", isWorksheetItem && "bg-amber-50/20 border-amber-200/60")}>
-                        <div className="grid grid-cols-3 gap-2 flex-grow">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 flex-grow">
                             <FormField
                                 control={form.control}
                                 name={`breakdown.${index}.name`}
@@ -232,7 +251,71 @@ export function BudgetBreakdownForm({ open, onOpenChange, onSave, category, budg
                                 )}
                             />
                         </div>
-                        <div className="flex flex-wrap items-center justify-between mt-1 gap-2">
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-start">
+                          <FormField
+                            control={form.control}
+                            name={`breakdown.${index}.paymentDate`}
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel className="text-xs flex items-center gap-1">
+                                  <Calendar className="h-3 w-3 text-muted-foreground" />
+                                  Payment Date <span className="text-[10px] text-muted-foreground font-normal">{isWorksheetItem ? '(Synced)' : '(Optional)'}</span>
+                                </FormLabel>
+                                <div className="flex items-center gap-1">
+                                  <FormControl>
+                                    <Input
+                                      type="date"
+                                      className="h-8 text-xs"
+                                      disabled={isWorksheetItem}
+                                      value={field.value || ''}
+                                      onChange={(e) => field.onChange(e.target.value ? e.target.value : null)}
+                                    />
+                                  </FormControl>
+                                  {!isWorksheetItem && field.value && (
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="icon"
+                                      className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
+                                      title="Clear payment date"
+                                      onClick={() => field.onChange(null)}
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                    </Button>
+                                  )}
+                                </div>
+                                {!currentPaymentDate && pulled && (
+                                  <p className="text-[10px] text-muted-foreground">
+                                    Auto-pulled from {pulled.source}: <strong>{pulled.date}</strong>
+                                  </p>
+                                )}
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+
+                          <FormField
+                            control={form.control}
+                            name={`breakdown.${index}.notes`}
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel className="text-xs">Notes <span className="text-[10px] text-muted-foreground font-normal">(Optional)</span></FormLabel>
+                                <FormControl>
+                                  <Input 
+                                    placeholder="Add notes..." 
+                                    className="h-8 text-xs" 
+                                    {...field} 
+                                    value={field.value || ''}
+                                  />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between mt-0.5 gap-2">
                           <div className="flex items-center gap-4">
                             <FormField
                                 control={form.control}
@@ -273,23 +356,6 @@ export function BudgetBreakdownForm({ open, onOpenChange, onSave, category, budg
                               />
                             )}
                           </div>
-                          <FormField
-                            control={form.control}
-                            name={`breakdown.${index}.notes`}
-                            render={({ field }) => (
-                              <FormItem className="w-full mt-2">
-                                <FormControl>
-                                  <Input 
-                                    placeholder="Add notes..." 
-                                    className="h-8 text-xs" 
-                                    {...field} 
-                                    value={field.value || ''}
-                                  />
-                                </FormControl>
-                                <FormMessage />
-                              </FormItem>
-                            )}
-                          />
                             {isWorksheetItem ? (
                               <span className="text-[11px] text-muted-foreground italic">
                                 Managed in Debt Worksheet
@@ -310,12 +376,12 @@ export function BudgetBreakdownForm({ open, onOpenChange, onSave, category, budg
                     );
                     })}
                 </div>
-            </ScrollArea>
+            </div>
              <Button
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => append({ name: '', amount: 0, paymentMethod: category?.paymentMethod || null, recurring: true, isWorksheet: false })}
+              onClick={() => append({ name: '', amount: 0, paymentMethod: category?.paymentMethod || null, paymentDate: null, recurring: true, isWorksheet: false })}
             >
               <PlusCircle className="mr-2 h-4 w-4" />
               Add Item

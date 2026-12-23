@@ -1,17 +1,18 @@
 
 'use client';
 
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useEffect } from 'react';
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import { ArrowLeft, PlusCircle, Smartphone, Copy, CalendarClock } from 'lucide-react';
-import { BudgetTable } from './components/budget-table';
+import { BudgetTable, buildPulledDatesIndex, getPulledDatesForCategory } from './components/budget-table';
 import { TransactionForm } from './components/transaction-form';
 import { useTransactions } from './hooks/use-transactions';
 import { useMonthlyBudget } from './hooks/use-monthly-budget';
 import { BudgetBreakdownForm } from './components/budget-breakdown-form';
-import type { Category, MonthlyBudgetItem, BudgetSubItem, Transaction, BudgetItem, AccountDetails } from '@/types';
+import type { Category, MonthlyBudgetItem, BudgetSubItem, Transaction, BudgetItem, AccountDetails, SubscriptionItem } from '@/types';
 import { useBudget } from '@/app/budget/hooks/use-budget';
+import * as SubscriptionService from '@/services/subscription-service';
 import { useToast } from '@/hooks/use-toast';
 import { format, addMonths, subMonths } from 'date-fns';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -99,6 +100,19 @@ export default function MonthlyBudgetPage() {
   const [initialTransactionData, setInitialTransactionData] = useState<Partial<Transaction> | null>(null);
   const [view, setView] = useState<'current' | 'next' | 'previous'>('current');
   const [groupBy, setGroupBy] = useState<'category' | 'source'>('category');
+  const [subscriptions, setSubscriptions] = useState<SubscriptionItem[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    SubscriptionService.getSubscriptions('all')
+      .then((subs) => {
+        if (active) setSubscriptions(subs);
+      })
+      .catch((err) => console.error('Failed to load subscriptions for payment dates:', err));
+    return () => {
+      active = false;
+    };
+  }, []);
   
   const currentDate = new Date();
   const currentMonthString = format(currentDate, 'yyyy-MM');
@@ -146,6 +160,19 @@ export default function MonthlyBudgetPage() {
   const selectedBudgetItem = selectedCategory 
     ? monthlyBudgetItems.find(b => b.categoryId === selectedCategory.id) 
     : null;
+
+  const pulledDatesIndex = useMemo(
+    () => buildPulledDatesIndex(budgetItems, subscriptions, selectedMonthString),
+    [budgetItems, subscriptions, selectedMonthString]
+  );
+
+  const selectedCategoryPulledDates = useMemo(
+    () =>
+      selectedCategory
+        ? getPulledDatesForCategory(selectedCategory.id, pulledDatesIndex, selectedMonthString)
+        : undefined,
+    [selectedCategory, pulledDatesIndex, selectedMonthString]
+  );
 
   const { toast } = useToast();
 
@@ -257,6 +284,7 @@ export default function MonthlyBudgetPage() {
         category={selectedCategory}
         budgetItem={selectedBudgetItem}
         accounts={accounts}
+        pulledDates={selectedCategoryPulledDates}
       />
        {applyBudgetData && (
         <ApplyBudgetDialog
@@ -360,6 +388,9 @@ export default function MonthlyBudgetPage() {
                         categories={categories}
                         transactions={transactions}
                         accounts={accounts}
+                        overviewBudgetItems={budgetItems}
+                        subscriptions={subscriptions}
+                        selectedMonth={selectedMonthString}
                         isLoading={isLoadingBudget || isLoadingTransactions || isLoadingIncome}
                         onEditBreakdown={handleEditBreakdown}
                         onEditTransaction={handleOpenTransactionForm}
@@ -377,6 +408,9 @@ export default function MonthlyBudgetPage() {
                         categories={categories}
                         transactions={transactions}
                         accounts={accounts}
+                        overviewBudgetItems={budgetItems}
+                        subscriptions={subscriptions}
+                        selectedMonth={selectedMonthString}
                         isLoading={isLoadingBudget || isLoadingTransactions || isLoadingIncome}
                         onEditBreakdown={handleEditBreakdown}
                         onEditTransaction={handleOpenTransactionForm}
@@ -394,6 +428,9 @@ export default function MonthlyBudgetPage() {
                         categories={categories}
                         transactions={transactions}
                         accounts={accounts}
+                        overviewBudgetItems={budgetItems}
+                        subscriptions={subscriptions}
+                        selectedMonth={selectedMonthString}
                         isLoading={isLoadingBudget || isLoadingTransactions || isLoadingIncome}
                         onEditBreakdown={handleEditBreakdown}
                         onEditTransaction={handleOpenTransactionForm}

@@ -164,6 +164,31 @@ async function resolveAccountName(accountId?: string | null): Promise<string | n
   }
 }
 
+function resolveSubscriptionPaymentDateForMonth(
+  subscription: SubscriptionItem,
+  targetMonth: string
+): string | null {
+  const rawDate = subscription.nextRenewalDate;
+  if (!rawDate) return null;
+  const dateOnly = rawDate.split('T')[0];
+  const parts = dateOnly.split('-');
+  if (parts.length !== 3) return null;
+
+  if (subscription.billingFrequency === 'Monthly') {
+    const dayNum = parseInt(parts[2], 10);
+    const [yStr, mStr] = targetMonth.split('-');
+    const year = parseInt(yStr, 10);
+    const monthNum = parseInt(mStr, 10);
+    if (!Number.isNaN(year) && !Number.isNaN(monthNum) && !Number.isNaN(dayNum)) {
+      const maxDay = new Date(year, monthNum, 0).getDate();
+      const clampedDay = Math.min(Math.max(1, dayNum), maxDay);
+      return `${targetMonth}-${String(clampedDay).padStart(2, '0')}`;
+    }
+  }
+
+  return dateOnly;
+}
+
 async function syncSubscriptionBudgetForMonth(
   month: string,
   subscription: SubscriptionItem | null,
@@ -212,6 +237,7 @@ async function syncSubscriptionBudgetForMonth(
       defaultAmount: newMonthlyCost,
       recurring: true,
       paymentMethod: paymentMethod || null,
+      paymentDate: resolveSubscriptionPaymentDateForMonth(subscription, month),
     };
 
     const targetSnap = await db

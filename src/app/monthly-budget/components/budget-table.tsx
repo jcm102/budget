@@ -10,15 +10,267 @@ import {
   TableRow 
 } from '@/components/ui/table';
 import { Button } from '@/components/ui/button';
-import { Edit2, ChevronDown, ChevronRight, PlusCircle } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Edit2, ChevronDown, ChevronRight, PlusCircle, Calendar } from 'lucide-react';
 import { cn, generateUUID } from '@/lib/utils';
 import { format, addMonths, subMonths } from 'date-fns';
+import type { BudgetItem, SubscriptionItem } from '@/types';
+import type { PulledDateInfo } from './budget-breakdown-form';
+
+const SINKING_FUNDS_CATEGORY_ID = 'KbWSJVpQRZBOTmu8HxjI';
+
+export type PaymentDateSource = 'Worksheet' | 'Sub' | 'PA' | 'Transfer' | null;
+
+export interface ResolvedPaymentDate {
+  date: string; // 'yyyy-MM-dd'
+  source: PaymentDateSource;
+}
+
+function parseLocalDate(dateStr: string): Date | null {
+  if (!dateStr) return null;
+  const parts = dateStr.split('T')[0].split('-');
+  if (parts.length !== 3) return null;
+  const year = parseInt(parts[0], 10);
+  const month = parseInt(parts[1], 10) - 1;
+  const day = parseInt(parts[2], 10);
+  if (Number.isNaN(year) || Number.isNaN(month) || Number.isNaN(day)) return null;
+  return new Date(year, month, day);
+}
+
+function formatDisplayPaymentDate(dateStr: string, selectedMonth?: string): string {
+  const d = parseLocalDate(dateStr);
+  if (!d) return dateStr;
+  const selectedYear = selectedMonth ? parseInt(selectedMonth.split('-')[0], 10) : new Date().getFullYear();
+  return d.getFullYear() === selectedYear ? format(d, 'MMM d') : format(d, 'MMM d, yyyy');
+}
+
+function projectSubscriptionDateForMonth(sub: SubscriptionItem, selectedMonth: string): string | null {
+  if (!sub.nextRenewalDate) return null;
+  const dateOnly = sub.nextRenewalDate.split('T')[0];
+  const parts = dateOnly.split('-');
+  if (parts.length !== 3) return null;
+  if (sub.billingFrequency === 'Monthly') {
+    const dayNum = parseInt(parts[2], 10);
+    const [yStr, mStr] = selectedMonth.split('-');
+    const year = parseInt(yStr, 10);
+    const monthNum = parseInt(mStr, 10);
+    if (!Number.isNaN(year) && !Number.isNaN(monthNum) && !Number.isNaN(dayNum)) {
+      const maxDay = new Date(year, monthNum, 0).getDate();
+      const clampedDay = Math.min(Math.max(1, dayNum), maxDay);
+      return `${selectedMonth}-${String(clampedDay).padStart(2, '0')}`;
+    }
+  }
+  return dateOnly;
+}
+
+export interface PulledDatesIndex {
+  byCategoryAndName: Map<string, ResolvedPaymentDate>;
+  byDebtId: Map<string, ResolvedPaymentDate>;
+  byDebtName: Map<string, ResolvedPaymentDate>;
+  byCategoryFallback: Map<string, Array<{ date: string; source: PaymentDateSource; label: string }>>;
+}
+
+export function buildPulledDatesIndex(
+  overviewBudgetItems: BudgetItem[] = [],
+  subscriptions: SubscriptionItem[] = [],
+  selectedMonth: string = format(new Date(), 'yyyy-MM')
+): PulledDatesIndex {
+  const byCategoryAndName = new Map<string, ResolvedPaymentDate>();
+  const byDebtId = new Map<string, ResolvedPaymentDate>();
+  const byDebtName = new Map<string, ResolvedPaymentDate>();
+  const byCategoryFallback = new Map<string, Array<{ date: string; source: PaymentDateSource; label: string }>>();
+
+  const currentMonthItems = overviewBudgetItems.filter(i => !i.isNextMonthView);
+
+  // 1. Debt Worksheet items (virtual debt items)
+  currentMonthItems
+    .filter(i => i.type === 'Debt Payments' && i.date)
+    .forEach(item => {
+      const dateOnly = item.date.split('T')[0];
+      const entry: ResolvedPaymentDate = { date: dateOnly, source: 'Worksheet' };
+      const debtId = (item as any).debtId as string | undefined;
+      if (debtId) byDebtId.set(debtId, entry);
+      if (item.description) byDebtName.set(item.description.trim().toLowerCase(), entry);
+    });
+
+  // 2. Active Subscriptions (non-sinking-fund, linked to a budget category)
+  subscriptions
+    .filter(sub => sub.budgetCategoryId && !sub.sinkingFundId && sub.status !== 'cancelled' && sub.status !== 'paused')
+    .forEach(sub => {
+      const projected = projectSubscriptionDateForMonth(sub, selectedMonth);
+      if (!projected || !sub.budgetCategoryId) return;
+      const key = `${sub.budgetCategoryId}::${sub.serviceName.trim().toLowerCase()}`;
+      byCategoryAndName.set(key, { date: projected, source: 'Sub' });
+    });
+
+  // 3. Pre-Authorized Payments (Chequing)
+  currentMonthItems
+    .filter(i => i.type === 'Pre-Authorized Payments' && i.budgetCategoryId && i.date)
+    .forEach(item => {
+      const dateOnly = item.date.split('T')[0];
+      const catId = item.budgetCategoryId!;
+      const key = `${catId}::${item.description.trim().toLowerCase()}`;
+      if (!byCategoryAndName.has(key)) {
+        byCategoryAndName.set(key, { date: dateOnly, source: 'PA' });
+      }
+      const list = byCategoryFallback.get(catId) || [];
+      list.push({ date: dateOnly, source: 'PA', label: item.description });
+      byCategoryFallback.set(catId, list);
+    });
+
+  // 4. Sinking Funds Transfer
+  const sfTransfer = currentMonthItems.find(
+    i => i.type === 'Transfers' && i.description === 'EFT to Sinking Funds' && i.date
+  );
+  if (sfTransfer) {
+    const dateOnly = sfTransfer.date.split('T')[0];
+    const list = byCategoryFallback.get(SINKING_FUNDS_CATEGORY_ID) || [];
+    list.push({ date: dateOnly, source: 'Transfer', label: sfTransfer.description });
+    byCategoryFallback.set(SINKING_FUNDS_CATEGORY_ID, list);
+  }
+
+  return { byCategoryAndName, byDebtId, byDebtName, byCategoryFallback };
+}
+
+export function getPulledDatesForCategory(
+  categoryId: string,
+  index: PulledDatesIndex,
+  selectedMonth: string
+): Record<string, PulledDateInfo> {
+  const result: Record<string, PulledDateInfo> = {};
+  const prefix = `${categoryId}::`;
+  index.byCategoryAndName.forEach((val, key) => {
+    if (key.startsWith(prefix)) {
+      const subName = key.slice(prefix.length);
+      result[subName] = {
+        date: formatDisplayPaymentDate(val.date, selectedMonth),
+        source:
+          val.source === 'Sub'
+            ? 'Subscriptions'
+            : val.source === 'PA'
+              ? 'PA Payments'
+              : val.source === 'Worksheet'
+                ? 'Debt Worksheet'
+                : 'Transfers',
+      };
+    }
+  });
+  const fallbacks = index.byCategoryFallback.get(categoryId);
+  if (fallbacks && fallbacks.length === 1) {
+    const fb = fallbacks[0];
+    result['*'] = {
+      date: formatDisplayPaymentDate(fb.date, selectedMonth),
+      source: fb.source === 'PA' ? 'PA Payments' : 'Transfers',
+    };
+  }
+  return result;
+}
+
+function resolveSubItemPaymentDate(
+  categoryId: string,
+  sub: any,
+  index: PulledDatesIndex
+): ResolvedPaymentDate | null {
+  const nameKey = (sub.name || '').trim().toLowerCase();
+
+  // 1. Debt Worksheet synced item
+  if (sub.isWorksheet || sub.debtId) {
+    const liveDebt =
+      (sub.debtId && index.byDebtId.get(sub.debtId)) ||
+      index.byDebtName.get(nameKey);
+    if (liveDebt) return liveDebt;
+    if (sub.paymentDate) return { date: sub.paymentDate.split('T')[0], source: 'Worksheet' };
+    return null;
+  }
+
+  const pulledByKey = index.byCategoryAndName.get(`${categoryId}::${nameKey}`);
+
+  // 2. Explicit stored paymentDate (manual or synced from Subscriptions)
+  if (sub.paymentDate) {
+    const storedDate = sub.paymentDate.split('T')[0];
+    if (pulledByKey && pulledByKey.source === 'Sub' && pulledByKey.date === storedDate) {
+      return pulledByKey;
+    }
+    return { date: storedDate, source: null };
+  }
+
+  // 3. Live pulled date from Subscriptions or PA Payments
+  if (pulledByKey) return pulledByKey;
+
+  // 4. Sinking Funds transfer fallback
+  if (categoryId === SINKING_FUNDS_CATEGORY_ID) {
+    const sfFallback = index.byCategoryFallback.get(SINKING_FUNDS_CATEGORY_ID);
+    if (sfFallback && sfFallback.length > 0) {
+      return { date: sfFallback[0].date, source: sfFallback[0].source };
+    }
+  }
+
+  return null;
+}
+
+const SOURCE_TOOLTIP: Record<Exclude<PaymentDateSource, null>, string> = {
+  Worksheet: 'Synced from Debt Worksheet',
+  Sub: 'Synced from Subscriptions',
+  PA: 'Pulled from PA Payments (Chequing)',
+  Transfer: 'Pulled from Budget Overview Transfers',
+};
+
+function PaymentDateCell({
+  resolved,
+  extraCount = 0,
+  tooltip,
+  selectedMonth,
+  compact = false,
+}: {
+  resolved: ResolvedPaymentDate | null;
+  extraCount?: number;
+  tooltip?: string;
+  selectedMonth: string;
+  compact?: boolean;
+}) {
+  if (!resolved) {
+    return <span className="text-muted-foreground/45 text-xs select-none">—</span>;
+  }
+
+  const label = formatDisplayPaymentDate(resolved.date, selectedMonth);
+  const titleText =
+    tooltip ||
+    (resolved.source ? `${label} — ${SOURCE_TOOLTIP[resolved.source]}` : `Payment date: ${label}`);
+
+  return (
+    <div className="inline-flex items-center gap-1.5 flex-wrap" title={titleText}>
+      <span className={cn("inline-flex items-center gap-1 whitespace-nowrap", compact ? "text-xs text-muted-foreground" : "text-xs font-medium text-foreground/85")}>
+        <Calendar className="h-3 w-3 text-muted-foreground shrink-0" />
+        {label}
+      </span>
+      {extraCount > 0 && (
+        <Badge variant="outline" className="text-[9px] px-1 py-0 h-4 font-normal text-muted-foreground">
+          +{extraCount}
+        </Badge>
+      )}
+      {extraCount === 0 && resolved.source && (
+        <Badge
+          variant="secondary"
+          className={cn(
+            "text-[9px] px-1.5 py-0 h-4 font-normal",
+            resolved.source === 'Worksheet' && "bg-amber-100/80 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+          )}
+        >
+          {resolved.source}
+        </Badge>
+      )}
+    </div>
+  );
+}
 
 interface BudgetTableProps {
   budgetItems: any[];
   categories: any[];
   transactions: any[];
   accounts: any[];
+  overviewBudgetItems?: BudgetItem[];
+  subscriptions?: SubscriptionItem[];
+  selectedMonth?: string;
   isLoading: boolean;
   onEditBreakdown: (category: any) => void;
   onEditTransaction: (transaction: any, initialData?: any) => void;
@@ -35,6 +287,9 @@ export function BudgetTable({
   categories,
   transactions,
   accounts,
+  overviewBudgetItems = [],
+  subscriptions = [],
+  selectedMonth = format(new Date(), 'yyyy-MM'),
   isLoading,
   onEditBreakdown,
   onEditTransaction,
@@ -43,6 +298,55 @@ export function BudgetTable({
 }: BudgetTableProps) {
 
   const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({});
+
+  const pulledDatesIndex = useMemo(
+    () => buildPulledDatesIndex(overviewBudgetItems, subscriptions, selectedMonth),
+    [overviewBudgetItems, subscriptions, selectedMonth]
+  );
+
+  const resolveCategorySummaryDate = (row: any): { resolved: ResolvedPaymentDate | null; extraCount: number; tooltip?: string } => {
+    const entries: Array<{ label: string; resolved: ResolvedPaymentDate }> = [];
+    const breakdown: any[] = Array.isArray(row.rawItem?.breakdown) ? row.rawItem.breakdown : [];
+
+    if (breakdown.length > 0) {
+      breakdown.forEach((sub: any) => {
+        const res = resolveSubItemPaymentDate(row.id, sub, pulledDatesIndex);
+        if (res) {
+          entries.push({ label: sub.name || row.name, resolved: res });
+        }
+      });
+    }
+
+    if (entries.length === 0) {
+      const fallbacks = pulledDatesIndex.byCategoryFallback.get(row.id);
+      if (fallbacks && fallbacks.length > 0) {
+        fallbacks.forEach(fb => {
+          entries.push({ label: fb.label, resolved: { date: fb.date, source: fb.source } });
+        });
+      }
+    }
+
+    if (entries.length === 0) {
+      return { resolved: null, extraCount: 0 };
+    }
+
+    entries.sort((a, b) => a.resolved.date.localeCompare(b.resolved.date));
+    const uniqueDates = Array.from(new Set(entries.map(e => e.resolved.date)));
+
+    if (uniqueDates.length === 1) {
+      return { resolved: entries[0].resolved, extraCount: 0 };
+    }
+
+    const tooltip = entries
+      .map(e => `${e.label}: ${formatDisplayPaymentDate(e.resolved.date, selectedMonth)}`)
+      .join('\n');
+
+    return {
+      resolved: entries[0].resolved,
+      extraCount: uniqueDates.length - 1,
+      tooltip,
+    };
+  };
 
   // Map data and calculate totals per category
   const tableData = useMemo(() => {
@@ -176,6 +480,7 @@ export function BudgetTable({
               progress: Math.min(subProgress, 100),
               paymentMethod: subPm,
               rawItem: row.rawItem,
+              subItem: sub,
               isSubItem: true,
               parentCategory: row
             });
@@ -302,12 +607,14 @@ export function BudgetTable({
     categoryId,
     budgetItemName,
     paymentMethod,
+    paymentDate,
   }: {
     description: string;
     amount: number;
     categoryId: string;
     budgetItemName?: string;
     paymentMethod?: string;
+    paymentDate?: string | null;
   }) => {
     let matchedAccountId = '';
     if (paymentMethod && paymentMethod !== 'none' && paymentMethod !== 'Other') {
@@ -322,6 +629,9 @@ export function BudgetTable({
     const initialAmount = Math.max(0, amount);
 
     const getTargetDate = () => {
+      if (paymentDate && paymentDate.startsWith(selectedMonth)) {
+        return paymentDate.split('T')[0];
+      }
       if (view === 'next') {
         return `${format(addMonths(new Date(), 1), 'yyyy-MM')}-01`;
       }
@@ -369,6 +679,8 @@ export function BudgetTable({
       ? `${row.parentName} > ${row.name}`
       : row.name;
 
+    const categoryDateInfo = resolveCategorySummaryDate(row);
+
     return (
       <React.Fragment key={row.id}>
         <TableRow className="hover:bg-muted/30">
@@ -383,6 +695,14 @@ export function BudgetTable({
               )}
               <span>{displayName}</span>
             </div>
+          </TableCell>
+          <TableCell>
+            <PaymentDateCell
+              resolved={categoryDateInfo.resolved}
+              extraCount={categoryDateInfo.extraCount}
+              tooltip={categoryDateInfo.tooltip}
+              selectedMonth={selectedMonth}
+            />
           </TableCell>
           <TableCell>
              <div className="flex items-center gap-2">
@@ -417,6 +737,7 @@ export function BudgetTable({
                        amount: row.remaining > 0 ? row.remaining : row.budgeted,
                        categoryId: row.id,
                        paymentMethod: row.paymentMethod,
+                       paymentDate: categoryDateInfo.extraCount === 0 ? categoryDateInfo.resolved?.date : null,
                      });
                    }}
                    title={`Create transaction for ${row.name}`}
@@ -443,6 +764,7 @@ export function BudgetTable({
 
           const subBudgeted = sub.amount || 0;
           const subRemaining = subBudgeted - subActualSpent;
+          const subResolvedDate = resolveSubItemPaymentDate(row.id, sub, pulledDatesIndex);
 
           return (
             <TableRow key={`${row.id}-sub-${sub.name}`} className="bg-muted/10 border-l-4 border-primary/20 hover:bg-muted/20">
@@ -459,6 +781,13 @@ export function BudgetTable({
                       <span className="text-[10px] text-muted-foreground/75 italic font-light">— {sub.notes}</span>
                     )}
                   </div>
+              </TableCell>
+              <TableCell className="text-xs text-muted-foreground">
+                <PaymentDateCell
+                  resolved={subResolvedDate}
+                  selectedMonth={selectedMonth}
+                  compact
+                />
               </TableCell>
               <TableCell className="text-xs text-muted-foreground">
                 {new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(subBudgeted)}
@@ -481,6 +810,7 @@ export function BudgetTable({
                         categoryId: row.id,
                         budgetItemName: sub.name,
                         paymentMethod: sub.paymentMethod || row.paymentMethod,
+                        paymentDate: subResolvedDate?.date || null,
                       });
                     }}
                     title={`Create transaction for ${sub.name}`}
@@ -505,6 +835,7 @@ export function BudgetTable({
         <TableHeader>
           <TableRow>
             <TableHead className="w-[250px]">{groupBy === 'source' ? 'Payment Source' : 'Category'}</TableHead>
+            <TableHead className="w-[150px]">{showHeaders ? 'Payment Date' : ''}</TableHead>
             <TableHead>{showHeaders ? 'Budgeted' : ''}</TableHead>
             <TableHead>{showHeaders ? 'Actual' : ''}</TableHead>
             <TableHead>{showHeaders ? 'Remaining' : ''}</TableHead>
@@ -513,7 +844,7 @@ export function BudgetTable({
         <TableBody>
           {groupedData.length === 0 ? (
             <TableRow>
-              <TableCell colSpan={4} className="h-24 text-center">
+              <TableCell colSpan={5} className="h-24 text-center">
                 No categories found.
               </TableCell>
             </TableRow>
@@ -526,7 +857,7 @@ export function BudgetTable({
                 <React.Fragment key={group.name}>
                   {/* Group Divider / Header */}
                   <TableRow className="bg-muted/50 hover:bg-muted/50 border-y border-muted">
-                    <TableCell colSpan={4} className="py-2.5 px-4 font-bold text-sm text-primary">
+                    <TableCell colSpan={5} className="py-2.5 px-4 font-bold text-sm text-primary">
                       <div className="flex items-center justify-between flex-wrap gap-2">
                         <div className="flex items-center gap-1">
                           <Button
@@ -605,7 +936,7 @@ export function BudgetTable({
                   {isGroupExpanded && (
                     group.rows.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={4} className="h-10 text-center text-xs text-muted-foreground italic pl-6">
+                        <TableCell colSpan={5} className="h-10 text-center text-xs text-muted-foreground italic pl-6">
                           No categories assigned to this group.
                         </TableCell>
                       </TableRow>
@@ -614,6 +945,18 @@ export function BudgetTable({
                         if (groupBy === 'category') {
                           return renderCategoryRow(row, "pl-6", group.rows, group.name);
                         }
+                        const sourceDateInfo = row.isSubItem
+                          ? {
+                              resolved: resolveSubItemPaymentDate(
+                                row.parentCategory?.id,
+                                row.subItem,
+                                pulledDatesIndex
+                              ),
+                              extraCount: 0,
+                              tooltip: undefined,
+                            }
+                          : resolveCategorySummaryDate(row);
+
                         return (
                           <TableRow key={row.id}>
                             <TableCell className="font-medium pl-6">
@@ -630,6 +973,14 @@ export function BudgetTable({
                                   </span>
                                 )}
                               </div>
+                            </TableCell>
+                            <TableCell>
+                              <PaymentDateCell
+                                resolved={sourceDateInfo.resolved}
+                                extraCount={sourceDateInfo.extraCount}
+                                tooltip={sourceDateInfo.tooltip}
+                                selectedMonth={selectedMonth}
+                              />
                             </TableCell>
                             <TableCell>
                                <div className="flex items-center gap-2">
@@ -665,6 +1016,7 @@ export function BudgetTable({
                                        categoryId,
                                        budgetItemName,
                                        paymentMethod: row.paymentMethod,
+                                       paymentDate: sourceDateInfo.extraCount === 0 ? sourceDateInfo.resolved?.date : null,
                                      });
                                    }}
                                    title={`Create transaction for ${row.name}`}

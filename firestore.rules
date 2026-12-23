@@ -90,7 +90,8 @@ rules_version = '2';
 //      - categoryId: string (required on create, 1..128 chars; immutable once set)
 //      - month: string (required, YYYY-MM format)
 //      - budgeted: number (required, 0..100000000)
-//      - breakdown: list|null (optional, 0..200 BudgetSubItem maps)
+//      - breakdown: list|null (optional, 0..200 BudgetSubItem maps; each item may
+//        include optional nullable paymentDate string, 0..64 chars, yyyy-MM-dd)
 //      - name, description, category, amount: optional legacy/display fields
 //
 // 9. Collection: budget-items
@@ -245,6 +246,7 @@ service cloud.firestore {
           'name',
           'amount',
           'paymentMethod',
+          'paymentDate',
           'recurring',
           'defaultAmount',
           'notes',
@@ -256,6 +258,7 @@ service cloud.firestore {
         validStringLength(item, 'name', 0, 300) &&
         isValidNumberRange(item, 'amount', -100000000, 100000000) &&
         isValidOptionalNullableString(item, 'paymentMethod', 0, 200) &&
+        isValidOptionalNullableString(item, 'paymentDate', 0, 64) &&
         isValidOptionalBool(item, 'recurring') &&
         isValidOptionalNumber(item, 'defaultAmount', -100000000, 100000000) &&
         isValidOptionalNullableString(item, 'notes', 0, 1000) &&

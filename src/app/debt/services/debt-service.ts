@@ -147,11 +147,11 @@ export async function updateDebt(id: string, month: string, debtData: Partial<Om
     await debtRef.collection('months').doc(month).set(monthlyUpdate, { merge: true });
   }
 
-  const budgetImpactingFields = ['plannedPayment', 'minimumPayment', 'debtType', 'paymentMethod', 'name', 'archived', 'balance'];
+  const budgetImpactingFields = ['plannedPayment', 'minimumPayment', 'debtType', 'paymentMethod', 'dueDate', 'name', 'archived', 'balance'];
   const shouldSyncBudget = Object.keys(debtData).some(key => budgetImpactingFields.includes(key));
   if (shouldSyncBudget) {
     await syncDebtPaymentsToMonthlyBudget(month);
-    const nextMonthImpactingFields = ['minimumPayment', 'debtType', 'paymentMethod', 'name', 'archived', 'balance'];
+    const nextMonthImpactingFields = ['minimumPayment', 'debtType', 'paymentMethod', 'dueDate', 'name', 'archived', 'balance'];
     if (Object.keys(debtData).some(key => nextMonthImpactingFields.includes(key))) {
       const nextMonth = format(addMonths(parse(`${month}-01`, 'yyyy-MM-dd', new Date()), 1), 'yyyy-MM');
       await syncDebtPaymentsToMonthlyBudget(nextMonth);
@@ -235,10 +235,20 @@ export async function syncDebtPaymentsToMonthlyBudget(month: string): Promise<vo
         }
       });
       if (latestMonthKey) {
+        const prevDueDate = latestPrevMonthData.dueDate || baseData.dueDate;
+        let targetDueDate = `${month}-01`;
+        if (prevDueDate) {
+          const dayNum = parseInt(prevDueDate.split('T')[0].split('-')[2] || '1', 10);
+          const [yStr, mStr] = month.split('-');
+          const maxDay = new Date(parseInt(yStr, 10), parseInt(mStr, 10), 0).getDate();
+          const clampedDay = Math.min(Math.max(1, Number.isNaN(dayNum) ? 1 : dayNum), maxDay);
+          targetDueDate = `${month}-${String(clampedDay).padStart(2, '0')}`;
+        }
         monthlyData = {
           balance: latestPrevMonthData.balance ?? baseData.balance ?? 0,
           minimumPayment: latestPrevMonthData.minimumPayment ?? baseData.minimumPayment ?? 0,
           plannedPayment: latestPrevMonthData.plannedPayment ?? baseData.plannedPayment ?? 0,
+          dueDate: targetDueDate,
         };
       }
     }
@@ -258,7 +268,7 @@ export async function syncDebtPaymentsToMonthlyBudget(month: string): Promise<vo
   const categoryMap = new Map<string, string>();
   budgetCategories.forEach(cat => categoryMap.set(cat.name, cat.id));
 
-  const categoryAggregates: Record<string, { total: number; breakdown: { name: string; amount: number; paymentMethod?: string | null; debtId?: string; isWorksheet?: boolean; hasExplicitPaymentMethod?: boolean }[] }> = {};
+  const categoryAggregates: Record<string, { total: number; breakdown: { name: string; amount: number; paymentMethod?: string | null; paymentDate?: string | null; debtId?: string; isWorksheet?: boolean; hasExplicitPaymentMethod?: boolean }[] }> = {};
 
   const today = new Date();
   const currentMonth = format(today, 'yyyy-MM');
@@ -287,6 +297,7 @@ export async function syncDebtPaymentsToMonthlyBudget(month: string): Promise<vo
       name: debt.name,
       amount,
       paymentMethod: debt.paymentMethod ?? null,
+      paymentDate: debt.dueDate ? debt.dueDate.split('T')[0] : null,
       debtId: debt.id,
       isWorksheet: true,
       hasExplicitPaymentMethod: debt.paymentMethod !== undefined,

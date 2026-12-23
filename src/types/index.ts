@@ -328,6 +328,7 @@ export interface BudgetSubItem {
   name: string;
   amount: number;
   paymentMethod?: string | null;
+  paymentDate?: string | null; // Local date string 'yyyy-MM-dd', optional (blank for frequent/variable items)
   recurring?: boolean;
   defaultAmount?: number | null;
   notes?: string;

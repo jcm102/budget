@@ -47,6 +47,7 @@ export interface CcPapRow {
   isPaid: boolean;
   isSubItem: boolean;
   recurring: boolean;
+  paymentDate?: string | null;
   notes?: string;
   categoryObj: Category;
   budgetItemObj: MonthlyBudgetItem | null;
@@ -134,6 +135,7 @@ export function computeCcPapRows(
           isPaid,
           isSubItem: true,
           recurring: sub.recurring ?? true,
+          paymentDate: sub.paymentDate || null,
           notes: sub.notes,
           categoryObj: cat,
           budgetItemObj: budgetItem,
@@ -439,9 +441,23 @@ function CcPapMonthTable({
                       <div className={cn('font-medium', row.isPaid && 'line-through')}>
                         {row.name}
                       </div>
-                      {row.notes && (
-                        <div className="text-xs text-muted-foreground line-clamp-1 max-w-[260px]">
-                          {row.notes}
+                      {(row.paymentDate || row.notes) && (
+                        <div className="flex items-center gap-2 text-xs text-muted-foreground mt-0.5 flex-wrap">
+                          {row.paymentDate && (
+                            <span className="font-medium text-foreground/75">
+                              Due {(() => {
+                                const parts = row.paymentDate.split('T')[0].split('-');
+                                if (parts.length !== 3) return row.paymentDate;
+                                const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+                                return format(d, 'MMM d');
+                              })()}
+                            </span>
+                          )}
+                          {row.notes && (
+                            <span className="line-clamp-1 max-w-[240px]">
+                              {row.paymentDate ? `• ${row.notes}` : row.notes}
+                            </span>
+                          )}
                         </div>
                       )}
                     </TableCell>

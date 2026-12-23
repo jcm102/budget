@@ -560,10 +560,21 @@ export async function initializeMonthBudget(db: Firestore, targetMonth: string):
         })
         .map(sub => {
           const baseAmt = sub.defaultAmount !== undefined && sub.defaultAmount !== null ? sub.defaultAmount : sub.amount;
+          let shiftedPaymentDate: string | null | undefined = sub.paymentDate;
+          if (sub.paymentDate && typeof sub.paymentDate === 'string') {
+            const parts = sub.paymentDate.split('T')[0].split('-');
+            if (parts.length === 3) {
+              const dayNum = parseInt(parts[2], 10);
+              const maxDay = new Date(year, month, 0).getDate();
+              const clampedDay = Math.min(Math.max(1, Number.isNaN(dayNum) ? 1 : dayNum), maxDay);
+              shiftedPaymentDate = `${targetMonth}-${String(clampedDay).padStart(2, '0')}`;
+            }
+          }
           return {
             ...sub,
             amount: baseAmt,
-            defaultAmount: baseAmt
+            defaultAmount: baseAmt,
+            ...(shiftedPaymentDate !== undefined ? { paymentDate: shiftedPaymentDate } : {}),
           };
         });
         
