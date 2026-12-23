@@ -96,7 +96,7 @@ function SplitCategoryPicker({
   );
 
   return (
-    <Popover open={isOpen} onOpenChange={setIsOpen}>
+    <Popover open={isOpen} onOpenChange={setIsOpen} modal={true}>
       <PopoverTrigger asChild>
         <FormControl>
           <Button
@@ -115,14 +115,23 @@ function SplitCategoryPicker({
           </Button>
         </FormControl>
       </PopoverTrigger>
-      <PopoverContent className="w-[380px] p-2" align="start">
+      <PopoverContent
+        className="w-[380px] p-2"
+        align="start"
+        onWheel={(e) => e.stopPropagation()}
+        onTouchMove={(e) => e.stopPropagation()}
+      >
         <Input
           placeholder="Search categories and sub-items..."
           className="h-8 text-xs mb-2"
           value={searchQuery}
           onChange={e => setSearchQuery(e.target.value)}
         />
-        <div className="max-h-[220px] overflow-y-auto pr-1">
+        <div
+          className="max-h-[220px] overflow-y-auto overscroll-contain pr-1"
+          onWheel={(e) => e.stopPropagation()}
+          onTouchMove={(e) => e.stopPropagation()}
+        >
           {filtered.length > 0 ? (
             <div className="space-y-0.5">
               {filtered.map(cat => {
@@ -185,7 +194,7 @@ function PaCategoryPicker({
   const selected = useMemo(() => options.find(c => c.id === value), [options, value]);
 
   return (
-    <Popover open={isOpen} onOpenChange={setIsOpen}>
+    <Popover open={isOpen} onOpenChange={setIsOpen} modal={true}>
       <PopoverTrigger asChild>
         <FormControl>
           <Button
@@ -204,14 +213,23 @@ function PaCategoryPicker({
           </Button>
         </FormControl>
       </PopoverTrigger>
-      <PopoverContent className="w-[320px] p-2" align="start">
+      <PopoverContent
+        className="w-[320px] p-2"
+        align="start"
+        onWheel={(e) => e.stopPropagation()}
+        onTouchMove={(e) => e.stopPropagation()}
+      >
         <Input
           placeholder="Search categories..."
           className="h-8 text-xs mb-2"
           value={searchQuery}
           onChange={e => setSearchQuery(e.target.value)}
         />
-        <div className="max-h-[220px] overflow-y-auto pr-1">
+        <div
+          className="max-h-[220px] overflow-y-auto overscroll-contain pr-1"
+          onWheel={(e) => e.stopPropagation()}
+          onTouchMove={(e) => e.stopPropagation()}
+        >
           <button
             type="button"
             className={cn(
