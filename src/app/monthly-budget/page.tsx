@@ -141,7 +141,23 @@ export default function MonthlyBudgetPage() {
   }, [budgetItems]);
 
 
-  const totalBudgeted = monthlyBudgetItems.reduce((acc, item) => acc + item.budgeted, 0);
+  // Sum only unique leaf categories (matching BudgetTable) so parent or duplicate docs never inflate totals
+  const totalBudgeted = useMemo(() => {
+    const parentIds = new Set<string>();
+    categories.forEach(c => {
+      if (c.parentId && c.parentId !== 'null' && c.parentId !== 'undefined') {
+        parentIds.add(c.parentId);
+      }
+    });
+    return categories
+      .filter(c => !parentIds.has(c.id))
+      .reduce((sum, category) => {
+        const item = monthlyBudgetItems.find(
+          b => b.categoryId === category.id || b.category === category.name
+        );
+        return sum + (Number(item?.budgeted ?? item?.amount ?? 0) || 0);
+      }, 0);
+  }, [categories, monthlyBudgetItems]);
 
   const totalSpent = useMemo(() => {
     return transactions.reduce((acc, tx) => {

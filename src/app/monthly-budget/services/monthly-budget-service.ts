@@ -493,122 +493,163 @@ export async function deleteTransaction(db: Firestore, id: string): Promise<void
     });
 }
 
+// Track in-flight initialization promises per month so concurrent hook mounts never create duplicate docs
+const initializingMonths = new Map<string, Promise<void>>();
+
 export async function initializeMonthBudget(db: Firestore, targetMonth: string): Promise<void> {
-  const targetQuery = query(collection(db, BUDGET_ITEMS_COLLECTION), where('month', '==', targetMonth));
-  const targetSnapshot = await getDocs(targetQuery);
-
-  // Fetch all budget categories to find debt payment category IDs
-  const categoriesQuery = query(collection(db, 'budget-categories'));
-  const categoriesSnapshot = await getDocs(categoriesQuery);
-  const debtCategoryIds = new Set<string>();
-  categoriesSnapshot.docs.forEach(docSnap => {
-    const data = docSnap.data();
-    if (['Credit Cards', 'Loans', 'Line of Credit'].includes(data.name)) {
-      debtCategoryIds.add(docSnap.id);
-    }
-  });
-
-  // Filter out sinking funds and debt payment category items to check if other budget categories are initialized
-  const otherItems = targetSnapshot.docs.filter(docSnap => {
-    const catId = (docSnap.data() as MonthlyBudgetItem).categoryId;
-    return catId !== SINKING_FUNDS_CATEGORY_ID && !debtCategoryIds.has(catId);
-  });
-
-  // Always sync sinking funds and debt payments budget to ensure the target month is up-to-date
-  await syncSinkingFundsBudget(targetMonth);
-  await syncDebtPaymentsToMonthlyBudget(targetMonth);
-
-  // If other categories have already been initialized, we don't need to copy recurring items again
-  if (otherItems.length > 0) {
-    return;
+  const existingPromise = initializingMonths.get(targetMonth);
+  if (existingPromise) {
+    return existingPromise;
   }
 
-  // Parse the target month safely in the local timezone
-  const parts = targetMonth.split('-');
-  const year = parseInt(parts[0], 10);
-  const month = parseInt(parts[1], 10);
-  const targetDate = new Date(year, month - 1, 1);
-  const prevMonthDate = addMonths(targetDate, -1);
-  const prevMonthString = format(prevMonthDate, 'yyyy-MM');
+  const runPromise = (async () => {
+    const targetQuery = query(collection(db, BUDGET_ITEMS_COLLECTION), where('month', '==', targetMonth));
+    const targetSnapshot = await getDocs(targetQuery);
 
-  const prevQuery = query(collection(db, BUDGET_ITEMS_COLLECTION), where('month', '==', prevMonthString));
-  const prevSnapshot = await getDocs(prevQuery);
-  if (prevSnapshot.empty) {
-    return; // No previous month data
-  }
+    // Fetch all budget categories to identify debt categories and parent categories
+    const categoriesQuery = query(collection(db, 'budget-categories'));
+    const categoriesSnapshot = await getDocs(categoriesQuery);
+    const debtCategoryIds = new Set<string>();
+    const parentCategoryIds = new Set<string>();
+    categoriesSnapshot.docs.forEach(docSnap => {
+      if (docSnap.id === '_seeded') return;
+      const data = docSnap.data();
+      if (['Credit Cards', 'Loans', 'Line of Credit'].includes(data.name)) {
+        debtCategoryIds.add(docSnap.id);
+      }
+      if (data.parentId && data.parentId !== 'null' && data.parentId !== 'undefined') {
+        parentCategoryIds.add(data.parentId);
+      }
+    });
 
-  const batch = writeBatch(db);
-  let hasWrites = false;
+    // Track which categories already exist in targetMonth
+    const existingTargetCategoryIds = new Set<string>();
+    targetSnapshot.docs.forEach(docSnap => {
+      const catId = (docSnap.data() as MonthlyBudgetItem).categoryId;
+      if (catId) existingTargetCategoryIds.add(catId);
+    });
 
-  prevSnapshot.forEach(docSnap => {
-    const data = docSnap.data() as MonthlyBudgetItem;
-    
-    // Skip copying sinking funds, as they are synced separately from worksheets
-    if (data.categoryId === SINKING_FUNDS_CATEGORY_ID) {
+    // Filter out sinking funds and debt payment category items to check if other budget categories are initialized
+    const otherItems = targetSnapshot.docs.filter(docSnap => {
+      const catId = (docSnap.data() as MonthlyBudgetItem).categoryId;
+      return catId !== SINKING_FUNDS_CATEGORY_ID && !debtCategoryIds.has(catId);
+    });
+
+    // Always sync sinking funds and debt payments budget to ensure the target month is up-to-date
+    await syncSinkingFundsBudget(targetMonth);
+    await syncDebtPaymentsToMonthlyBudget(targetMonth);
+
+    // If other categories have already been initialized, we don't need to copy recurring items again
+    if (otherItems.length > 0) {
       return;
     }
 
-    const isDebtCat = debtCategoryIds.has(data.categoryId);
+    // Parse the target month safely in the local timezone
+    const parts = targetMonth.split('-');
+    const year = parseInt(parts[0], 10);
+    const month = parseInt(parts[1], 10);
+    const targetDate = new Date(year, month - 1, 1);
+    const prevMonthDate = addMonths(targetDate, -1);
+    const prevMonthString = format(prevMonthDate, 'yyyy-MM');
 
-    if (data.breakdown && data.breakdown.length > 0) {
-      const recurringSubItems = data.breakdown
-        .filter(sub => {
-          if (sub.recurring === false) return false;
-          // For debt categories, skip worksheet items because worksheet debts sync directly from the Debt worksheet
-          if (isDebtCat && (sub.isWorksheet || sub.debtId)) return false;
-          return true;
-        })
-        .map(sub => {
-          const baseAmt = sub.defaultAmount !== undefined && sub.defaultAmount !== null ? sub.defaultAmount : sub.amount;
-          let shiftedPaymentDate: string | null | undefined = sub.paymentDate;
-          if (sub.paymentDate && typeof sub.paymentDate === 'string') {
-            const parts = sub.paymentDate.split('T')[0].split('-');
-            if (parts.length === 3) {
-              const dayNum = parseInt(parts[2], 10);
-              const maxDay = new Date(year, month, 0).getDate();
-              const clampedDay = Math.min(Math.max(1, Number.isNaN(dayNum) ? 1 : dayNum), maxDay);
-              shiftedPaymentDate = `${targetMonth}-${String(clampedDay).padStart(2, '0')}`;
+    const prevQuery = query(collection(db, BUDGET_ITEMS_COLLECTION), where('month', '==', prevMonthString));
+    const prevSnapshot = await getDocs(prevQuery);
+    if (prevSnapshot.empty) {
+      return; // No previous month data
+    }
+
+    // Deduplicate previous month docs by categoryId so duplicates can never cascade into future months
+    const prevByCategoryId = new Map<string, MonthlyBudgetItem>();
+    prevSnapshot.forEach(docSnap => {
+      const data = docSnap.data() as MonthlyBudgetItem;
+      if (!data.categoryId) return;
+      if (!prevByCategoryId.has(data.categoryId)) {
+        prevByCategoryId.set(data.categoryId, data);
+      }
+    });
+
+    const batch = writeBatch(db);
+    let hasWrites = false;
+
+    prevByCategoryId.forEach((data, categoryId) => {
+      // Skip sinking funds (synced separately) and parent categories
+      if (categoryId === SINKING_FUNDS_CATEGORY_ID || parentCategoryIds.has(categoryId)) {
+        return;
+      }
+
+      const isDebtCat = debtCategoryIds.has(categoryId);
+
+      // Skip non-debt categories that already have a doc in targetMonth
+      if (!isDebtCat && existingTargetCategoryIds.has(categoryId)) {
+        return;
+      }
+
+      if (data.breakdown && data.breakdown.length > 0) {
+        const recurringSubItems = data.breakdown
+          .filter(sub => {
+            if (sub.recurring === false) return false;
+            // For debt categories, skip worksheet items because worksheet debts sync directly from the Debt worksheet
+            if (isDebtCat && (sub.isWorksheet || sub.debtId)) return false;
+            return true;
+          })
+          .map(sub => {
+            const baseAmt = sub.defaultAmount !== undefined && sub.defaultAmount !== null ? sub.defaultAmount : sub.amount;
+            let shiftedPaymentDate: string | null | undefined = sub.paymentDate;
+            if (sub.paymentDate && typeof sub.paymentDate === 'string') {
+              const dateParts = sub.paymentDate.split('T')[0].split('-');
+              if (dateParts.length === 3) {
+                const dayNum = parseInt(dateParts[2], 10);
+                const maxDay = new Date(year, month, 0).getDate();
+                const clampedDay = Math.min(Math.max(1, Number.isNaN(dayNum) ? 1 : dayNum), maxDay);
+                shiftedPaymentDate = `${targetMonth}-${String(clampedDay).padStart(2, '0')}`;
+              }
             }
+            return {
+              ...sub,
+              amount: baseAmt,
+              defaultAmount: baseAmt,
+              ...(shiftedPaymentDate !== undefined ? { paymentDate: shiftedPaymentDate } : {}),
+            };
+          });
+          
+        if (recurringSubItems.length > 0) {
+          const existingTargetDoc = targetSnapshot.docs.find(d => (d.data() as MonthlyBudgetItem).categoryId === categoryId);
+          if (isDebtCat && existingTargetDoc) {
+            const existingData = existingTargetDoc.data() as MonthlyBudgetItem;
+            const combined = [...(existingData.breakdown || []), ...recurringSubItems];
+            const newBudgeted = combined.reduce((sum, item) => sum + (item.amount || 0), 0);
+            batch.update(existingTargetDoc.ref, {
+              budgeted: newBudgeted,
+              breakdown: combined
+            });
+            hasWrites = true;
+          } else {
+            const newBudgeted = recurringSubItems.reduce((sum, item) => sum + (item.amount || 0), 0);
+            // Deterministic doc ID per month + category prevents cross-tab duplicate creation
+            const newDocRef = doc(db, BUDGET_ITEMS_COLLECTION, `${targetMonth}_${categoryId}`);
+            batch.set(newDocRef, {
+              categoryId,
+              month: targetMonth,
+              budgeted: newBudgeted,
+              breakdown: recurringSubItems
+            });
+            hasWrites = true;
           }
-          return {
-            ...sub,
-            amount: baseAmt,
-            defaultAmount: baseAmt,
-            ...(shiftedPaymentDate !== undefined ? { paymentDate: shiftedPaymentDate } : {}),
-          };
-        });
-        
-      if (recurringSubItems.length > 0) {
-        const existingTargetDoc = targetSnapshot.docs.find(d => (d.data() as MonthlyBudgetItem).categoryId === data.categoryId);
-        if (isDebtCat && existingTargetDoc) {
-          const existingData = existingTargetDoc.data() as MonthlyBudgetItem;
-          const combined = [...(existingData.breakdown || []), ...recurringSubItems];
-          const newBudgeted = combined.reduce((sum, item) => sum + (item.amount || 0), 0);
-          batch.update(existingTargetDoc.ref, {
-            budgeted: newBudgeted,
-            breakdown: combined
-          });
-          hasWrites = true;
-        } else {
-          const newBudgeted = recurringSubItems.reduce((sum, item) => sum + (item.amount || 0), 0);
-          const newDocRef = doc(collection(db, BUDGET_ITEMS_COLLECTION));
-          batch.set(newDocRef, {
-            categoryId: data.categoryId,
-            month: targetMonth,
-            budgeted: newBudgeted,
-            breakdown: recurringSubItems
-          });
-          hasWrites = true;
         }
       }
+    });
+
+    if (hasWrites) {
+      await batch.commit();
+      console.log(`Initialized budget for ${targetMonth} with recurring items.`);
+      await syncDebtPaymentsToMonthlyBudget(targetMonth);
     }
+  })().finally(() => {
+    initializingMonths.delete(targetMonth);
   });
 
-  if (hasWrites) {
-    await batch.commit();
-    console.log(`Initialized budget for ${targetMonth} with recurring items.`);
-    await syncDebtPaymentsToMonthlyBudget(targetMonth);
-  }
+  initializingMonths.set(targetMonth, runPromise);
+  return runPromise;
 }
 
 export async function checkAndAutoCycle(db: Firestore): Promise<void> {
