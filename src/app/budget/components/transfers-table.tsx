@@ -2,10 +2,10 @@
 
 'use client';
 
-import { useState, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import { format, parse } from 'date-fns';
-import { Pencil, Trash2, PlusCircle, Repeat, ChevronsUpDown, ArrowUpDown } from 'lucide-react';
-import type { BudgetItem } from '@/types';
+import { Pencil, Trash2, PlusCircle, Repeat, ArrowUpDown, ChevronDown, ChevronRight, Split } from 'lucide-react';
+import type { BudgetItem, Category } from '@/types';
 import {
   Table,
   TableBody,
@@ -29,6 +29,8 @@ import {
 } from '@/components/ui/alert-dialog';
 import { BudgetForm } from '@/app/budget/components/budget-form';
 import { useBudget } from '@/app/budget/hooks/use-budget';
+import { useMonthlyBudget } from '@/app/monthly-budget/hooks/use-monthly-budget';
+import { useAccountDetails } from '@/hooks/use-transferees';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { buttonVariants } from '@/components/ui/button';
@@ -61,11 +63,44 @@ const SortableHeader = ({ column, label, sortConfig, requestSort, className }: {
 
 export function TransfersTable({ month, onMutation }: { month: string, onMutation?: () => void }) {
   const { budgetItems, addBudgetItem, updateBudgetItem, deleteBudgetItem, toggleBudgetItemCompleted, toggleBudgetItemScheduled, isLoading } = useBudget(month, onMutation);
+  const { categories: budgetCategories } = useMonthlyBudget(month);
+  const { accounts } = useAccountDetails();
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<BudgetItem | null>(null);
   const [sortConfig, setSortConfig] = useState<SortConfig>({ key: 'date', direction: 'ascending' });
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
 
   const transferItems = useMemo(() => budgetItems.filter(item => item.type === 'Transfers' && !item.isNextMonthView), [budgetItems]);
+
+  const categoryPathMap = useMemo(() => {
+    const byId = new Map<string, Category>();
+    budgetCategories.forEach((c: Category) => byId.set(c.id, c));
+    const map = new Map<string, string>();
+    budgetCategories.forEach((c: Category) => {
+      const parts: string[] = [c.name];
+      let current = c;
+      let guard = 0;
+      while (current.parentId && current.parentId !== 'null' && current.parentId !== 'undefined' && guard < 10) {
+        const parent = byId.get(current.parentId);
+        if (!parent) break;
+        parts.unshift(parent.name);
+        current = parent;
+        guard++;
+      }
+      map.set(c.id, parts.join(' › '));
+    });
+    return map;
+  }, [budgetCategories]);
+
+  const accountNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    accounts.forEach(acc => map.set(acc.id, acc.name));
+    return map;
+  }, [accounts]);
+
+  const toggleExpanded = (id: string) => {
+    setExpandedIds(prev => ({ ...prev, [id]: !prev[id] }));
+  };
 
   const handleEdit = (item: BudgetItem) => {
     setEditingItem(item);
@@ -97,8 +132,8 @@ export function TransfersTable({ month, onMutation }: { month: string, onMutatio
       sortableItems.sort((a, b) => {
         let aValue: any, bValue: any;
         if (sortConfig.key === 'date') {
-            aValue = new Date(a.date).getTime();
-            bValue = new Date(b.date).getTime();
+            aValue = parseDate(a.date).getTime();
+            bValue = parseDate(b.date).getTime();
         } else if (sortConfig.key === 'amount') {
             aValue = a.amount;
             bValue = b.amount;
@@ -142,11 +177,12 @@ export function TransfersTable({ month, onMutation }: { month: string, onMutatio
         updateBudgetItem={updateBudgetItem}
         editingItem={editingItem}
         month={month}
+        defaultType="Transfers"
       />
       <div className="flex justify-end items-center mb-6 gap-2 no-print">
         <Button onClick={() => setIsFormOpen(true)}>
           <PlusCircle className="mr-2 h-5 w-5" />
-          Add Budget Item
+          Add Transfer
         </Button>
       </div>
 
@@ -169,8 +205,14 @@ export function TransfersTable({ month, onMutation }: { month: string, onMutatio
                 {isLoading ? (
                     renderLoadingSkeleton()
                 ) : sortedItems.length > 0 ? (
-                    sortedItems.map((item) => (
-                    <TableRow key={item.id} data-state={item.completed ? "completed" : "" } className={cn(item.completed && "bg-accent/30 text-muted-foreground")}>
+                    sortedItems.map((item) => {
+                    const splits = Array.isArray(item.splits) ? item.splits : [];
+                    const hasSplits = splits.length > 0;
+                    const isExpanded = !!expandedIds[item.id];
+
+                    return (
+                    <React.Fragment key={item.id}>
+                    <TableRow data-state={item.completed ? "completed" : "" } className={cn(item.completed && "bg-accent/30 text-muted-foreground")}>
                         <TableCell>
                              <Checkbox
                              checked={item.scheduled}
@@ -185,7 +227,37 @@ export function TransfersTable({ month, onMutation }: { month: string, onMutatio
                              aria-label={`Mark ${item.description} as complete`}
                              />
                         </TableCell>
-                        <TableCell className={cn("font-medium", item.completed && "line-through")}>{item.description}</TableCell>
+                        <TableCell className={cn("font-medium", item.completed && "line-through")}>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {hasSplits && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-6 w-6 -ml-1.5 shrink-0"
+                                  onClick={() => toggleExpanded(item.id)}
+                                  aria-label={isExpanded ? 'Collapse transfer splits' : 'Expand transfer splits'}
+                                >
+                                  {isExpanded ? (
+                                    <ChevronDown className="h-4 w-4 text-primary" />
+                                  ) : (
+                                    <ChevronRight className="h-4 w-4 text-muted-foreground" />
+                                  )}
+                                </Button>
+                              )}
+                              <span>{item.description}</span>
+                              {hasSplits && (
+                                <Badge
+                                  variant="secondary"
+                                  className="text-[10px] px-1.5 py-0 h-4 gap-1 font-normal cursor-pointer no-print"
+                                  onClick={() => toggleExpanded(item.id)}
+                                >
+                                  <Split className="h-2.5 w-2.5" />
+                                  {splits.length} {splits.length === 1 ? 'split' : 'splits'}
+                                </Badge>
+                              )}
+                            </div>
+                        </TableCell>
                         <TableCell>{item.transferFrom}</TableCell>
                         <TableCell>{item.transferTo}</TableCell>
                         <TableCell>{format(parseDate(item.date), 'PPP')}</TableCell>
@@ -228,7 +300,37 @@ export function TransfersTable({ month, onMutation }: { month: string, onMutatio
                         </div>
                         </TableCell>
                     </TableRow>
-                    ))
+                    {hasSplits && isExpanded && splits.map((sp, idx) => {
+                      const catLabel = sp.categoryId ? (categoryPathMap.get(sp.categoryId) || 'Budget Category') : null;
+                      const destLabel = sp.destinationAccountId ? (accountNameById.get(sp.destinationAccountId) || 'Account') : null;
+                      const splitTitle =
+                        sp.type === 'expense'
+                          ? (sp.budgetItemName ? `${catLabel ? `${catLabel} › ` : ''}${sp.budgetItemName}` : (catLabel || 'Uncategorized Expense'))
+                          : `Transfer to ${destLabel || 'Account'}`;
+                      return (
+                        <TableRow
+                          key={`${item.id}-split-${sp.id || idx}`}
+                          className="bg-muted/20 border-l-4 border-primary/30 hover:bg-muted/30"
+                        >
+                          <TableCell colSpan={2} />
+                          <TableCell colSpan={5} className="py-2 text-xs text-muted-foreground">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <Badge variant="outline" className="text-[10px] px-1.5 py-0 h-4 font-normal">
+                                {sp.type === 'expense' ? 'Budget' : 'Transfer'}
+                              </Badge>
+                              <span className="font-medium text-foreground/85">{splitTitle}</span>
+                            </div>
+                          </TableCell>
+                          <TableCell className="py-2 text-right text-xs font-medium text-muted-foreground">
+                            {formatCurrency(Number(sp.amount) || 0)}
+                          </TableCell>
+                          <TableCell />
+                        </TableRow>
+                      );
+                    })}
+                    </React.Fragment>
+                    );
+                    })
                 ) : (
                     <TableRow>
                     <TableCell colSpan={9} className="h-24 text-center">

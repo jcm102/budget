@@ -3,6 +3,7 @@
 'use client';
 
 import { useEffect, useState, useMemo } from 'react';
+import { format } from 'date-fns';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useForm, useFieldArray } from 'react-hook-form';
 import * as z from 'zod';
@@ -33,7 +34,7 @@ import {
   SelectGroup,
   SelectLabel,
 } from '@/components/ui/select';
-import type { BudgetItem, BudgetItemType, BudgetItemFrequency, Category, MonthlyBudgetItem } from '@/types';
+import type { BudgetItem, BudgetItemType, BudgetItemFrequency, Category } from '@/types';
 import { useIncomeCategories } from '@/hooks/use-income-categories';
 import { useAccountDetails } from '@/hooks/use-transferees';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -42,17 +43,215 @@ import { useDebt } from '@/app/debt/hooks/use-debt';
 import * as GoalService from '@/services/goal-service';
 import * as DebtService from '@/app/debt/services/debt-service';
 import { useToast } from '@/hooks/use-toast';
-import { Loader2, PlusCircle, Trash2, ChevronsUpDown } from 'lucide-react';
+import { Loader2, PlusCircle, Trash2, ChevronsUpDown, RefreshCw, Calculator } from 'lucide-react';
 import { Label } from '@/components/ui/label';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Switch } from '@/components/ui/switch';
 import { useMonthlyBudget } from '@/app/monthly-budget/hooks/use-monthly-budget';
-import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
 
 type CategoryWithChildren = Category & { children: CategoryWithChildren[] };
+
+type FlatSplitCategoryOption = {
+  id: string;
+  fullName: string;
+  isSubItem: boolean;
+  subItemName?: string;
+  budgetedAmount: number;
+};
+
+const formatCurrency = (value: number) =>
+  new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(value);
+
+function SplitCategoryPicker({
+  value,
+  budgetItemName,
+  options,
+  onSelect,
+}: {
+  value: string;
+  budgetItemName: string;
+  options: FlatSplitCategoryOption[];
+  onSelect: (option: FlatSplitCategoryOption) => void;
+}) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [isOpen, setIsOpen] = useState(false);
+
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter(opt => opt.fullName.toLowerCase().includes(q));
+  }, [options, searchQuery]);
+
+  const selected = useMemo(
+    () =>
+      options.find(
+        c =>
+          c.id === value &&
+          (budgetItemName ? c.isSubItem && c.subItemName === budgetItemName : !c.isSubItem)
+      ),
+    [options, value, budgetItemName]
+  );
+
+  return (
+    <Popover open={isOpen} onOpenChange={setIsOpen}>
+      <PopoverTrigger asChild>
+        <FormControl>
+          <Button
+            type="button"
+            variant="outline"
+            role="combobox"
+            className={cn(
+              'h-8 text-xs justify-between font-normal w-full px-2 text-left',
+              !value && 'text-muted-foreground'
+            )}
+          >
+            <span className="truncate">
+              {selected ? selected.fullName : 'Select a category / sub-item'}
+            </span>
+            <ChevronsUpDown className="ml-2 h-3.5 w-3.5 shrink-0 opacity-50" />
+          </Button>
+        </FormControl>
+      </PopoverTrigger>
+      <PopoverContent className="w-[380px] p-2" align="start">
+        <Input
+          placeholder="Search categories and sub-items..."
+          className="h-8 text-xs mb-2"
+          value={searchQuery}
+          onChange={e => setSearchQuery(e.target.value)}
+        />
+        <div className="max-h-[220px] overflow-y-auto pr-1">
+          {filtered.length > 0 ? (
+            <div className="space-y-0.5">
+              {filtered.map(cat => {
+                const isSelected =
+                  value === cat.id &&
+                  (cat.isSubItem ? budgetItemName === cat.subItemName : !budgetItemName);
+                return (
+                  <button
+                    key={cat.isSubItem ? `${cat.id}-${cat.subItemName}` : cat.id}
+                    type="button"
+                    className={cn(
+                      'w-full text-left px-2 py-1.5 text-xs rounded hover:bg-accent hover:text-accent-foreground transition-colors flex items-center justify-between gap-2',
+                      isSelected && 'bg-accent font-medium text-accent-foreground'
+                    )}
+                    onClick={() => {
+                      onSelect(cat);
+                      setIsOpen(false);
+                      setSearchQuery('');
+                    }}
+                  >
+                    <span className="truncate">{cat.fullName}</span>
+                    {cat.budgetedAmount > 0 && (
+                      <span className="text-[11px] text-muted-foreground shrink-0">
+                        {formatCurrency(cat.budgetedAmount)}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="text-xs text-center py-4 text-muted-foreground">
+              No categories found.
+            </div>
+          )}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function PaCategoryPicker({
+  value,
+  options,
+  onChange,
+}: {
+  value: string | undefined;
+  options: { id: string; fullName: string }[];
+  onChange: (val: string) => void;
+}) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [isOpen, setIsOpen] = useState(false);
+
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter(cat => cat.fullName.toLowerCase().includes(q));
+  }, [options, searchQuery]);
+
+  const selected = useMemo(() => options.find(c => c.id === value), [options, value]);
+
+  return (
+    <Popover open={isOpen} onOpenChange={setIsOpen}>
+      <PopoverTrigger asChild>
+        <FormControl>
+          <Button
+            type="button"
+            variant="outline"
+            role="combobox"
+            className={cn(
+              'h-10 justify-between font-normal w-full px-3 text-left',
+              !value && 'text-muted-foreground'
+            )}
+          >
+            <span className="truncate">
+              {selected ? selected.fullName : value === 'null-value' || !value ? 'None' : 'Select a category'}
+            </span>
+            <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+          </Button>
+        </FormControl>
+      </PopoverTrigger>
+      <PopoverContent className="w-[320px] p-2" align="start">
+        <Input
+          placeholder="Search categories..."
+          className="h-8 text-xs mb-2"
+          value={searchQuery}
+          onChange={e => setSearchQuery(e.target.value)}
+        />
+        <div className="max-h-[220px] overflow-y-auto pr-1">
+          <button
+            type="button"
+            className={cn(
+              'w-full text-left px-2 py-1.5 text-xs rounded hover:bg-accent hover:text-accent-foreground transition-colors',
+              (value === 'null-value' || !value) && 'bg-accent font-medium text-accent-foreground'
+            )}
+            onClick={() => {
+              onChange('null-value');
+              setIsOpen(false);
+              setSearchQuery('');
+            }}
+          >
+            None
+          </button>
+          {filtered.length > 0 && (
+            <div className="space-y-0.5 mt-1 pt-1 border-t">
+              {filtered.map(cat => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  className={cn(
+                    'w-full text-left px-2 py-1.5 text-xs rounded hover:bg-accent hover:text-accent-foreground transition-colors',
+                    value === cat.id && 'bg-accent font-medium text-accent-foreground'
+                  )}
+                  onClick={() => {
+                    onChange(cat.id);
+                    setIsOpen(false);
+                    setSearchQuery('');
+                  }}
+                >
+                  {cat.fullName}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
 
 const formSchema = z.object({
     description: z.string().min(2, 'Description must be at least 2 characters.'),
@@ -103,9 +302,18 @@ type BudgetFormProps = {
   updateBudgetItem: (id: string, item: Omit<BudgetItem, 'id'>, updateType?: 'instance' | 'pattern') => void;
   editingItem: BudgetItem | null;
   month?: string;
+  defaultType?: BudgetItemType;
 };
 
-export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem, editingItem, month }: BudgetFormProps) {
+export function BudgetForm({
+  open,
+  onOpenChange,
+  addBudgetItem,
+  updateBudgetItem,
+  editingItem,
+  month,
+  defaultType = 'Income',
+}: BudgetFormProps) {
   const { categories: incomeCategories } = useIncomeCategories();
   const { categories: budgetCategories, budgetItems: monthlyBudgetItems } = useMonthlyBudget(month);
   const { accounts: transferees } = useAccountDetails();
@@ -120,11 +328,11 @@ export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem
     resolver: zodResolver(formSchema),
     defaultValues: {
       description: '',
-      category: '',
+      category: defaultType === 'Income' ? '' : 'N/A',
       amount: 0,
-      type: 'Income',
-      date: new Date().toISOString().split('T')[0],
-      frequency: 'One-Time',
+      type: defaultType,
+      date: format(new Date(), 'yyyy-MM-dd'),
+      frequency: defaultType === 'Transfers' ? 'Monthly' : 'One-Time',
       transferFrom: '',
       transferTo: '',
       destinationAccountId: '',
@@ -146,6 +354,7 @@ export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem
   const category = form.watch('category');
   const amount = form.watch('amount');
   const allocationType = form.watch('allocationType');
+  const watchedSplits = form.watch('splits') || [];
 
   const showCalculator = itemType === 'Income' && category === 'Misc. Income';
 
@@ -180,7 +389,7 @@ export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem
       if (editingItem) {
         form.reset({
           description: editingItem.description,
-          category: editingItem.category,
+          category: editingItem.category || (editingItem.type === 'Income' ? '' : 'N/A'),
           amount: editingItem.amount,
           type: editingItem.type,
           date: editingItem.date.split('T')[0],
@@ -198,11 +407,11 @@ export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem
       } else {
         form.reset({
           description: '',
-          category: '',
+          category: defaultType === 'Income' ? '' : 'N/A',
           amount: 0,
-          type: 'Income',
-          date: new Date().toISOString().split('T')[0],
-          frequency: 'One-Time',
+          type: defaultType,
+          date: month ? `${month}-01` : format(new Date(), 'yyyy-MM-dd'),
+          frequency: defaultType === 'Transfers' ? 'Monthly' : 'One-Time',
           transferFrom: '',
           transferTo: '',
           destinationAccountId: '',
@@ -215,7 +424,7 @@ export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem
         });
       }
     }
-  }, [editingItem, open, form]);
+  }, [editingItem, open, form, defaultType, month]);
 
   useEffect(() => {
     if (itemType !== 'Income') {
@@ -242,11 +451,11 @@ export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem
     setIsSubmitting(true);
 
     if (values.type === 'Transfers' && values.splits && values.splits.length > 0) {
-      const splitsSum = values.splits.reduce((sum, s) => sum + (s.amount || 0), 0);
+      const splitsSum = values.splits.reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
       if (Math.abs(splitsSum - values.amount) > 0.01) {
         toast({
-          title: 'Error',
-          description: 'The sum of the splits must equal the total transfer amount.',
+          title: 'Split Total Mismatch',
+          description: `The sum of the splits (${formatCurrency(splitsSum)}) must equal the total transfer amount (${formatCurrency(values.amount)}). Click "Set Total from Splits" to match them automatically.`,
           variant: 'destructive',
         });
         setIsSubmitting(false);
@@ -311,8 +520,6 @@ export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem
     }
   }
 
-  const formatCurrency = (value: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(value);
-
   const getBreakdownOptions = (categoryId: string) => {
     const budgetItem = monthlyBudgetItems.find((b: any) => b.categoryId === categoryId);
     return budgetItem?.breakdown?.filter((b: any) => b.name !== 'Default') || [];
@@ -321,29 +528,118 @@ export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem
   const categoryTree = useMemo(() => {
     const buildTree = (parentId: string | null = null): CategoryWithChildren[] => {
         return budgetCategories
-            .filter(c => c.parentId === parentId)
+            .filter(c =>
+              parentId === null
+                ? !c.parentId || c.parentId === 'null' || c.parentId === 'undefined'
+                : c.parentId === parentId
+            )
+            .sort((a, b) => a.name.localeCompare(b.name))
             .map(c => ({
                 ...c,
                 children: buildTree(c.id),
             }));
-    }
+    };
     return buildTree(null);
   }, [budgetCategories]);
 
-  const renderCategoryOptions = (nodes: CategoryWithChildren[], level = 0) => {
-    let options: JSX.Element[] = [];
-    nodes.forEach(node => {
-        options.push(
-            <SelectItem key={node.id} value={node.id} style={{ paddingLeft: `${1 + level * 1}rem` }}>
-                {node.name}
-            </SelectItem>
-        );
-        if (node.children.length > 0) {
-            options = options.concat(renderCategoryOptions(node.children, level + 1));
+  const flatSplitCategories = useMemo<FlatSplitCategoryOption[]>(() => {
+    const flatten = (nodes: CategoryWithChildren[], parentName = ''): FlatSplitCategoryOption[] => {
+      let list: FlatSplitCategoryOption[] = [];
+      nodes.forEach(node => {
+        const fullName = parentName ? `${parentName} > ${node.name}` : node.name;
+        const budgetItem = monthlyBudgetItems.find((b: any) => b.categoryId === node.id);
+        const categoryBudgeted = Number(budgetItem?.budgeted ?? budgetItem?.amount ?? 0) || 0;
+        const subItems = budgetItem?.breakdown?.filter((b: any) => b.name !== 'Default') || [];
+
+        if (subItems.length > 0) {
+          subItems.forEach((sub: any) => {
+            list.push({
+              id: node.id,
+              isSubItem: true,
+              subItemName: sub.name,
+              fullName: `${fullName} > ${sub.name}`,
+              budgetedAmount: Number(sub.amount) || 0,
+            });
+          });
+          list.push({
+            id: node.id,
+            isSubItem: false,
+            fullName,
+            budgetedAmount: categoryBudgeted,
+          });
+        } else if (node.children.length === 0) {
+          list.push({
+            id: node.id,
+            isSubItem: false,
+            fullName,
+            budgetedAmount: categoryBudgeted,
+          });
         }
-    });
-    return options;
+
+        if (node.children && node.children.length > 0) {
+          list = list.concat(flatten(node.children, fullName));
+        }
+      });
+      return list;
+    };
+    return flatten(categoryTree);
+  }, [categoryTree, monthlyBudgetItems]);
+
+  const flatPaCategories = useMemo(() => {
+    const flatten = (nodes: CategoryWithChildren[], parentName = ''): { id: string; fullName: string }[] => {
+      let list: { id: string; fullName: string }[] = [];
+      nodes.forEach(node => {
+        const fullName = parentName ? `${parentName} > ${node.name}` : node.name;
+        list.push({ id: node.id, fullName });
+        if (node.children && node.children.length > 0) {
+          list = list.concat(flatten(node.children, fullName));
+        }
+      });
+      return list;
+    };
+    return flatten(categoryTree);
+  }, [categoryTree]);
+
+  const handleSetTotalFromSplits = () => {
+    const splitsSum = watchedSplits.reduce((sum, s) => sum + (Number(s?.amount) || 0), 0);
+    const rounded = Math.round(splitsSum * 100) / 100;
+    if (rounded > 0) {
+      form.setValue('amount', rounded, { shouldValidate: true });
+    }
   };
+
+  const handlePullLatestBudgetAmounts = () => {
+    const currentSplits = form.getValues('splits') || [];
+    let updatedCount = 0;
+    const nextSplits = currentSplits.map(s => {
+      if (s.type !== 'expense' || !s.categoryId) return s;
+      const match = flatSplitCategories.find(
+        opt =>
+          opt.id === s.categoryId &&
+          (s.budgetItemName ? opt.isSubItem && opt.subItemName === s.budgetItemName : !opt.isSubItem)
+      );
+      if (match && match.budgetedAmount > 0) {
+        updatedCount++;
+        return { ...s, amount: Math.round(match.budgetedAmount * 100) / 100 };
+      }
+      return s;
+    });
+
+    form.setValue('splits', nextSplits, { shouldValidate: true });
+    const newTotal = Math.round(nextSplits.reduce((sum, s) => sum + (Number(s.amount) || 0), 0) * 100) / 100;
+    if (newTotal > 0) {
+      form.setValue('amount', newTotal, { shouldValidate: true });
+    }
+    toast({
+      title: updatedCount > 0 ? 'Budget amounts pulled' : 'No matching budget amounts found',
+      description:
+        updatedCount > 0
+          ? `Updated ${updatedCount} ${updatedCount === 1 ? 'split' : 'splits'} from Monthly Budget and set total to ${formatCurrency(newTotal)}.`
+          : 'Make sure each expense split has a Monthly Budget category selected.',
+    });
+  };
+
+  const hasExpenseSplits = watchedSplits.some(s => s?.type === 'expense' && s?.categoryId);
 
   return (
     <>
@@ -357,7 +653,7 @@ export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem
         </DialogHeader>
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
-            <ScrollArea className="h-[60vh] pr-6 -mr-6">
+            <div className="max-h-[65vh] overflow-y-auto pr-2">
                 <div className="space-y-4">
                     <FormField control={form.control} name="type" render={({ field }) => (
                         <FormItem>
@@ -380,7 +676,7 @@ export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem
                     <FormField control={form.control} name="description" render={({ field }) => (
                         <FormItem>
                         <FormLabel>Description</FormLabel>
-                        <FormControl><Input placeholder="e.g., Monthly Salary" {...field} /></FormControl>
+                        <FormControl><Input placeholder={itemType === 'Transfers' ? 'e.g., Transfer to Eric (Mortgage & Utilities)' : 'e.g., Monthly Salary'} {...field} /></FormControl>
                         <FormMessage />
                         </FormItem>
                     )}
@@ -427,7 +723,7 @@ export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem
                                 render={({ field }) => (
                                     <FormItem className="flex flex-row items-center justify-between rounded-lg border p-3 shadow-sm">
                                     <div className="space-y-0.5">
-                                        <FormLabel>For Next Month's Budget</FormLabel>
+                                        <FormLabel>For Next Month&apos;s Budget</FormLabel>
                                         <FormMessage />
                                     </div>
                                     <FormControl>
@@ -443,7 +739,20 @@ export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem
                     )}
                     <FormField control={form.control} name="amount" render={({ field }) => (
                         <FormItem>
-                        <FormLabel>Amount</FormLabel>
+                        <div className="flex items-center justify-between">
+                          <FormLabel>Amount</FormLabel>
+                          {itemType === 'Transfers' && watchedSplits.length > 0 && (
+                            <Button
+                              type="button"
+                              variant="link"
+                              className="h-auto p-0 text-xs text-primary"
+                              onClick={handleSetTotalFromSplits}
+                            >
+                              <Calculator className="mr-1 h-3 w-3" />
+                              Set Total from Splits ({formatCurrency(watchedSplits.reduce((sum, s) => sum + (Number(s?.amount) || 0), 0))})
+                            </Button>
+                          )}
+                        </div>
                         <FormControl><Input type="number" step="0.01" {...field} /></FormControl>
                         <FormMessage />
                         </FormItem>
@@ -549,194 +858,134 @@ export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem
 
                     {itemType === 'Transfers' && (
                     <>
-                        <FormField control={form.control} name="transferFrom" render={({ field }) => (
-                            <FormItem>
-                            <FormLabel>Source Account</FormLabel>
-                            <Select onValueChange={field.onChange} defaultValue={field.value} value={field.value}>
-                                <FormControl>
-                                    <SelectTrigger><SelectValue placeholder="Select a source" /></SelectTrigger>
-                                </FormControl>
-                                <SelectContent>
-                                    {transferees.map(t => (
-                                    <SelectItem key={t.id} value={t.name}>{t.name}</SelectItem>
-                                    ))}
-                                </SelectContent>
-                                </Select>
-                            <FormMessage />
-                            </FormItem>
-                        )}
-                        />
-                        <FormField control={form.control} name="transferTo" render={({ field }) => (
-                            <FormItem>
-                            <FormLabel>Destination Account</FormLabel>
-                            <Select onValueChange={field.onChange} defaultValue={field.value} value={field.value}>
-                                <FormControl>
-                                    <SelectTrigger><SelectValue placeholder="Select a destination" /></SelectTrigger>
-                                </FormControl>
-                                <SelectContent>
-                                    {transferees.map(t => (
-                                    <SelectItem key={t.id} value={t.name}>{t.name}</SelectItem>
-                                    ))}
-                                </SelectContent>
-                                </Select>
-                            <FormMessage />
-                            </FormItem>
-                        )}
-                        />
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <FormField control={form.control} name="transferFrom" render={({ field }) => (
+                              <FormItem>
+                              <FormLabel>Source Account</FormLabel>
+                              <Select onValueChange={field.onChange} defaultValue={field.value} value={field.value}>
+                                  <FormControl>
+                                      <SelectTrigger><SelectValue placeholder="Select a source" /></SelectTrigger>
+                                  </FormControl>
+                                  <SelectContent>
+                                      {transferees.map(t => (
+                                      <SelectItem key={t.id} value={t.name}>{t.name}</SelectItem>
+                                      ))}
+                                  </SelectContent>
+                                  </Select>
+                              <FormMessage />
+                              </FormItem>
+                          )}
+                          />
+                          <FormField control={form.control} name="transferTo" render={({ field }) => (
+                              <FormItem>
+                              <FormLabel>Destination Account</FormLabel>
+                              <Select onValueChange={field.onChange} defaultValue={field.value} value={field.value}>
+                                  <FormControl>
+                                      <SelectTrigger><SelectValue placeholder="Select a destination" /></SelectTrigger>
+                                  </FormControl>
+                                  <SelectContent>
+                                      {transferees.map(t => (
+                                      <SelectItem key={t.id} value={t.name}>{t.name}</SelectItem>
+                                      ))}
+                                  </SelectContent>
+                                  </Select>
+                              <FormMessage />
+                              </FormItem>
+                          )}
+                          />
+                        </div>
 
                         <Separator className="my-4" />
                         
-                        <div className="flex justify-between items-center mb-2">
-                            <Label className="text-sm font-semibold">Transfer Splits (Sub-categories)</Label>
+                        <div className="flex flex-wrap justify-between items-center gap-2 mb-2">
+                            <div>
+                              <Label className="text-sm font-semibold">Transfer Splits (Sub-items)</Label>
+                              <p className="text-[11px] text-muted-foreground">
+                                Link portions of this transfer to Monthly Budget categories (e.g., Mortgage, Utilities).
+                              </p>
+                            </div>
+                            {hasExpenseSplits && (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                className="h-7 text-[11px] px-2"
+                                onClick={handlePullLatestBudgetAmounts}
+                              >
+                                <RefreshCw className="mr-1 h-3 w-3" />
+                                Pull Budget Amounts
+                              </Button>
+                            )}
                         </div>
 
                         {fields.length > 0 && (
-                            <div className="space-y-3 max-h-[300px] overflow-y-auto pr-1">
+                            <div className="space-y-3">
                                 {fields.map((fieldItem, index) => {
-                                    const split = form.watch(`splits.${index}`);
-                                    if (!split) return null;
-                                    const breakdownOptions = getBreakdownOptions(split.categoryId || '');
+                                    const currentSplit = watchedSplits[index];
+                                    if (!currentSplit) return null;
+                                    const breakdownOptions = getBreakdownOptions(currentSplit.categoryId || '');
                                     
                                     return (
                                         <Card key={fieldItem.id} className="bg-secondary/30 border">
                                             <CardHeader className="p-2 flex flex-row items-center justify-between space-y-0">
-                                                <CardTitle className="text-xs font-semibold text-primary">{split.type === 'expense' ? 'Expense Split' : 'Transfer Split'}</CardTitle>
+                                                <CardTitle className="text-xs font-semibold text-primary">{currentSplit.type === 'expense' ? 'Budget Category Split' : 'Account Transfer Split'}</CardTitle>
                                                 <Button type="button" variant="ghost" size="icon" className="h-6 w-6 text-destructive hover:bg-destructive/10" onClick={() => remove(index)}>
                                                     <Trash2 className="h-3.5 w-3.5" />
                                                 </Button>
                                             </CardHeader>
                                             <CardContent className="p-2 pt-0 grid gap-2">
-                                                <FormField control={form.control} name={`splits.${index}.amount`} render={({ field }) => (
-                                                    <FormItem className="space-y-1">
-                                                        <FormLabel className="text-[10px]">Amount</FormLabel>
-                                                        <FormControl>
-                                                            <Input type="number" step="0.01" className="h-8 text-xs" {...field} onChange={e => field.onChange(parseFloat(e.target.value) || 0)} />
-                                                        </FormControl>
-                                                        <FormMessage />
-                                                    </FormItem>
-                                                )}/>
-
-                                                {split.type === 'expense' && (
+                                                {currentSplit.type === 'expense' && (
                                                     <>
-                                                        <FormField control={form.control} name={`splits.${index}.categoryId`} render={({ field }) => {
-                                                            const [searchQuery, setSearchQuery] = useState('');
-                                                            const [isOpen, setIsOpen] = useState(false);
-                                                            
-                                                            const flatCategories = useMemo(() => {
-                                                                const flatten = (nodes: CategoryWithChildren[], parentName = ''): { id: string; fullName: string; isSubItem: boolean; subItemName?: string }[] => {
-                                                                    let list: { id: string; fullName: string; isSubItem: boolean; subItemName?: string }[] = [];
-                                                                    nodes.forEach(node => {
-                                                                        const fullName = parentName ? `${parentName} > ${node.name}` : node.name;
-                                                                        
-                                                                        const budgetItem = monthlyBudgetItems.find((b: any) => b.categoryId === node.id);
-                                                                        const subItems = budgetItem?.breakdown?.filter((b: any) => b.name !== 'Default') || [];
-                                                                        
-                                                                        if (subItems.length > 0) {
-                                                                            subItems.forEach((sub: any) => {
-                                                                                list.push({
-                                                                                    id: node.id,
-                                                                                    isSubItem: true,
-                                                                                    subItemName: sub.name,
-                                                                                    fullName: `${fullName} > ${sub.name}`
-                                                                                });
-                                                                            });
-                                                                            list.push({ id: node.id, isSubItem: false, fullName });
-                                                                        } else {
-                                                                            list.push({ id: node.id, isSubItem: false, fullName });
-                                                                        }
-                                                                        
-                                                                        if (node.children && node.children.length > 0) {
-                                                                            list = list.concat(flatten(node.children, fullName));
-                                                                        }
-                                                                    });
-                                                                    return list;
-                                                                };
-                                                                return flatten(categoryTree);
-                                                            }, [categoryTree, monthlyBudgetItems]);
-
-                                                            const filteredCategories = flatCategories.filter(cat => 
-                                                                cat.fullName.toLowerCase().includes(searchQuery.toLowerCase())
-                                                            );
-
-                                                            const budgetItemName = form.watch(`splits.${index}.budgetItemName`) || '';
-                                                            const selectedCategory = flatCategories.find(c => 
-                                                                c.id === field.value && 
-                                                                (budgetItemName ? (c.isSubItem && c.subItemName === budgetItemName) : !c.isSubItem)
-                                                            );
-
-                                                            return (
-                                                                <FormItem className="space-y-1 flex flex-col w-full">
-                                                                    <FormLabel className="text-[10px]">Category</FormLabel>
-                                                                    <Popover open={isOpen} onOpenChange={setIsOpen}>
-                                                                        <PopoverTrigger asChild>
-                                                                            <FormControl>
-                                                                                <Button
-                                                                                    variant="outline"
-                                                                                    role="combobox"
-                                                                                    className={cn(
-                                                                                        "h-8 text-xs justify-between font-normal w-full px-2 text-left",
-                                                                                        !field.value && "text-muted-foreground"
-                                                                                    )}
-                                                                                >
-                                                                                    <span className="truncate">{selectedCategory ? selectedCategory.fullName : "Select a category / sub-item"}</span>
-                                                                                    <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-                                                                                </Button>
-                                                                            </FormControl>
-                                                                        </PopoverTrigger>
-                                                                        <PopoverContent className="w-[380px] p-2" align="start">
-                                                                            <Input
-                                                                                placeholder="Search categories and sub-items..."
-                                                                                className="h-8 text-xs mb-2"
-                                                                                value={searchQuery}
-                                                                                onChange={e => setSearchQuery(e.target.value)}
-                                                                            />
-                                                                            <ScrollArea className="h-[200px] pr-1">
-                                                                                {filteredCategories.length > 0 ? (
-                                                                                    <div className="space-y-1">
-                                                                                        {filteredCategories.map(cat => (
-                                                                                            <button
-                                                                                                key={cat.isSubItem ? `${cat.id}-${cat.subItemName}` : cat.id}
-                                                                                                type="button"
-                                                                                                className={cn(
-                                                                                                    "w-full text-left px-2 py-1.5 text-xs rounded hover:bg-accent hover:text-accent-foreground transition-colors",
-                                                                                                    field.value === cat.id && 
-                                                                                                    (cat.isSubItem ? budgetItemName === cat.subItemName : !budgetItemName) && 
-                                                                                                    "bg-accent font-medium text-accent-foreground"
-                                                                                                )}
-                                                                                                onClick={() => {
-                                                                                                    field.onChange(cat.id);
-                                                                                                    form.setValue(`splits.${index}.budgetItemName`, cat.isSubItem ? (cat.subItemName || '') : '');
-                                                                                                    setIsOpen(false);
-                                                                                                    setSearchQuery('');
-                                                                                                }}
-                                                                                            >
-                                                                                                {cat.fullName}
-                                                                                            </button>
-                                                                                        ))}
-                                                                                    </div>
-                                                                                ) : (
-                                                                                    <div className="text-xs text-center py-4 text-muted-foreground">
-                                                                                        No categories found.
-                                                                                    </div>
-                                                                                )}
-                                                                            </ScrollArea>
-                                                                        </PopoverContent>
-                                                                    </Popover>
-                                                                    <FormMessage />
-                                                                </FormItem>
-                                                            );
-                                                        }}/>
+                                                        <FormField control={form.control} name={`splits.${index}.categoryId`} render={({ field }) => (
+                                                            <FormItem className="space-y-1 flex flex-col w-full">
+                                                                <FormLabel className="text-[10px]">Monthly Budget Category / Sub-item</FormLabel>
+                                                                <SplitCategoryPicker
+                                                                  value={field.value || ''}
+                                                                  budgetItemName={currentSplit.budgetItemName || ''}
+                                                                  options={flatSplitCategories}
+                                                                  onSelect={(cat) => {
+                                                                    field.onChange(cat.id);
+                                                                    form.setValue(`splits.${index}.budgetItemName`, cat.isSubItem ? (cat.subItemName || '') : '');
+                                                                    const prevAmount = Number(form.getValues(`splits.${index}.amount`)) || 0;
+                                                                    if (prevAmount === 0 && cat.budgetedAmount > 0) {
+                                                                      const rounded = Math.round(cat.budgetedAmount * 100) / 100;
+                                                                      form.setValue(`splits.${index}.amount`, rounded, { shouldValidate: true });
+                                                                      // Auto-sync total amount if total was 0 or matched previous splits sum
+                                                                      const allSplits = form.getValues('splits') || [];
+                                                                      const prevTotal = Number(form.getValues('amount')) || 0;
+                                                                      const oldSum = allSplits.reduce((s, item, i) => s + (i === index ? 0 : (Number(item?.amount) || 0)), 0);
+                                                                      if (prevTotal === 0 || Math.abs(prevTotal - oldSum) < 0.01) {
+                                                                        form.setValue('amount', Math.round((oldSum + rounded) * 100) / 100, { shouldValidate: true });
+                                                                      }
+                                                                    }
+                                                                  }}
+                                                                />
+                                                                <FormMessage />
+                                                            </FormItem>
+                                                        )}/>
                                                         {breakdownOptions.length > 0 && (
                                                             <FormField control={form.control} name={`splits.${index}.budgetItemName`} render={({ field }) => (
                                                                 <FormItem className="space-y-1">
                                                                     <FormLabel className="text-[10px]">Budget Sub-item</FormLabel>
-                                                                    <Select onValueChange={field.onChange} value={field.value || ''}>
+                                                                    <Select
+                                                                      onValueChange={(val) => {
+                                                                        field.onChange(val);
+                                                                        const opt = breakdownOptions.find((b: any) => b.name === val);
+                                                                        const prevAmount = Number(form.getValues(`splits.${index}.amount`)) || 0;
+                                                                        if (opt && Number(opt.amount) > 0 && prevAmount === 0) {
+                                                                          form.setValue(`splits.${index}.amount`, Math.round(Number(opt.amount) * 100) / 100);
+                                                                        }
+                                                                      }}
+                                                                      value={field.value || ''}
+                                                                    >
                                                                         <FormControl>
                                                                             <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Select a sub-item" /></SelectTrigger>
                                                                         </FormControl>
                                                                         <SelectContent>
                                                                             {breakdownOptions.map((opt: any) => (
-                                                                                <SelectItem key={opt.name} value={opt.name}>{opt.name}</SelectItem>
+                                                                                <SelectItem key={opt.name} value={opt.name}>
+                                                                                  {opt.name} ({formatCurrency(Number(opt.amount) || 0)})
+                                                                                </SelectItem>
                                                                             ))}
                                                                         </SelectContent>
                                                                     </Select>
@@ -747,7 +996,7 @@ export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem
                                                     </>
                                                 )}
 
-                                                {split.type === 'transfer' && (
+                                                {currentSplit.type === 'transfer' && (
                                                     <FormField control={form.control} name={`splits.${index}.destinationAccountId`} render={({ field }) => (
                                                         <FormItem className="space-y-1">
                                                             <FormLabel className="text-[10px]">Destination Account</FormLabel>
@@ -786,6 +1035,16 @@ export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem
                                                         </FormItem>
                                                     )}/>
                                                 )}
+
+                                                <FormField control={form.control} name={`splits.${index}.amount`} render={({ field }) => (
+                                                    <FormItem className="space-y-1">
+                                                        <FormLabel className="text-[10px]">Amount</FormLabel>
+                                                        <FormControl>
+                                                            <Input type="number" step="0.01" className="h-8 text-xs" {...field} onChange={e => field.onChange(parseFloat(e.target.value) || 0)} />
+                                                        </FormControl>
+                                                        <FormMessage />
+                                                    </FormItem>
+                                                )}/>
                                             </CardContent>
                                         </Card>
                                     );
@@ -795,23 +1054,36 @@ export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem
 
                         <div className="flex items-center gap-2 mt-3 justify-end">
                             <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={() => append({ type: 'expense', amount: 0, categoryId: '', budgetItemName: '' })}>
-                                <PlusCircle className="mr-1.5 h-3.5 w-3.5" /> Add Expense Split
+                                <PlusCircle className="mr-1.5 h-3.5 w-3.5" /> Add Budget Split
                             </Button>
                             <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={() => append({ type: 'transfer', amount: 0, destinationAccountId: '' })}>
                                 <PlusCircle className="mr-1.5 h-3.5 w-3.5" /> Add Transfer Split
                             </Button>
                         </div>
 
-                        {form.watch('splits') && form.watch('splits')!.length > 0 && (() => {
-                            const splits = form.watch('splits') || [];
-                            const splitsSum = splits.reduce((sum, s) => sum + (s?.amount || 0), 0);
-                            const remainingAmount = amount - splitsSum;
+                        {watchedSplits.length > 0 && (() => {
+                            const splitsSum = watchedSplits.reduce((sum, s) => sum + (Number(s?.amount) || 0), 0);
+                            const remainingAmount = (Number(amount) || 0) - splitsSum;
+                            const isMismatch = Math.abs(remainingAmount) > 0.01;
                             return (
-                                <div className={cn("text-right text-xs font-semibold py-1 px-2 rounded mt-2 border bg-accent/25", Math.abs(remainingAmount) > 0.01 ? 'text-destructive' : 'text-green-600')}>
-                                    {Math.abs(remainingAmount) > 0.01 
-                                        ? `Amount left to assign: ${formatCurrency(remainingAmount)}`
-                                        : 'All split amounts match the total!'
-                                    }
+                                <div className={cn("flex items-center justify-between gap-2 text-xs font-semibold py-1.5 px-2.5 rounded mt-2 border bg-accent/25", isMismatch ? 'text-destructive border-destructive/30' : 'text-green-600 border-green-500/30')}>
+                                    <span>
+                                      {isMismatch
+                                          ? `Splits total ${formatCurrency(splitsSum)} (${remainingAmount > 0 ? `${formatCurrency(remainingAmount)} left` : `${formatCurrency(Math.abs(remainingAmount))} over`})`
+                                          : `All ${watchedSplits.length} splits match total (${formatCurrency(splitsSum)})!`
+                                      }
+                                    </span>
+                                    {isMismatch && splitsSum > 0 && (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="secondary"
+                                        className="h-6 px-2 text-[11px]"
+                                        onClick={handleSetTotalFromSplits}
+                                      >
+                                        Set Total to {formatCurrency(splitsSum)}
+                                      </Button>
+                                    )}
                                 </div>
                             );
                         })()}
@@ -822,100 +1094,17 @@ export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem
                         <FormField
                             control={form.control}
                             name="budgetCategoryId"
-                            render={({ field }) => {
-                                const [searchQuery, setSearchQuery] = useState('');
-                                const [isOpen, setIsOpen] = useState(false);
-                                
-                                const flatCategories = useMemo(() => {
-                                    const flatten = (nodes: CategoryWithChildren[], parentName = ''): { id: string; fullName: string }[] => {
-                                        let list: { id: string; fullName: string }[] = [];
-                                        nodes.forEach(node => {
-                                            const fullName = parentName ? `${parentName} > ${node.name}` : node.name;
-                                            list.push({ id: node.id, fullName });
-                                            if (node.children && node.children.length > 0) {
-                                                list = list.concat(flatten(node.children, fullName));
-                                            }
-                                        });
-                                        return list;
-                                    };
-                                    return flatten(categoryTree);
-                                }, [categoryTree]);
-
-                                const filteredCategories = flatCategories.filter(cat => 
-                                    cat.fullName.toLowerCase().includes(searchQuery.toLowerCase())
-                                );
-
-                                const selectedCategory = flatCategories.find(c => c.id === field.value);
-
-                                return (
-                                    <FormItem className="space-y-1 flex flex-col w-full">
-                                        <FormLabel>Budget Category (Optional)</FormLabel>
-                                        <Popover open={isOpen} onOpenChange={setIsOpen}>
-                                            <PopoverTrigger asChild>
-                                                <FormControl>
-                                                    <Button
-                                                        variant="outline"
-                                                        role="combobox"
-                                                        className={cn(
-                                                            "h-10 justify-between font-normal w-full px-3 text-left",
-                                                            !field.value && "text-muted-foreground"
-                                                        )}
-                                                    >
-                                                        <span className="truncate">{selectedCategory ? selectedCategory.fullName : (field.value === 'null-value' || !field.value ? "None" : "Select a category")}</span>
-                                                        <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-                                                    </Button>
-                                                </FormControl>
-                                            </PopoverTrigger>
-                                            <PopoverContent className="w-[300px] p-2" align="start">
-                                                <Input
-                                                    placeholder="Search categories..."
-                                                    className="h-8 text-xs mb-2"
-                                                    value={searchQuery}
-                                                    onChange={e => setSearchQuery(e.target.value)}
-                                                />
-                                                <ScrollArea className="h-[200px] pr-1">
-                                                    <button
-                                                        type="button"
-                                                        className={cn(
-                                                            "w-full text-left px-2 py-1.5 text-xs rounded hover:bg-accent hover:text-accent-foreground transition-colors",
-                                                            (field.value === 'null-value' || !field.value) && "bg-accent font-medium text-accent-foreground"
-                                                        )}
-                                                        onClick={() => {
-                                                            field.onChange('null-value');
-                                                            setIsOpen(false);
-                                                            setSearchQuery('');
-                                                        }}
-                                                    >
-                                                        None
-                                                    </button>
-                                                    {filteredCategories.length > 0 && (
-                                                        <div className="space-y-1 mt-1 pt-1 border-t">
-                                                            {filteredCategories.map(cat => (
-                                                                <button
-                                                                    key={cat.id}
-                                                                    type="button"
-                                                                    className={cn(
-                                                                        "w-full text-left px-2 py-1.5 text-xs rounded hover:bg-accent hover:text-accent-foreground transition-colors",
-                                                                        field.value === cat.id && "bg-accent font-medium text-accent-foreground"
-                                                                    )}
-                                                                    onClick={() => {
-                                                                        field.onChange(cat.id);
-                                                                        setIsOpen(false);
-                                                                        setSearchQuery('');
-                                                                    }}
-                                                                >
-                                                                    {cat.fullName}
-                                                                </button>
-                                                            ))}
-                                                        </div>
-                                                    )}
-                                                </ScrollArea>
-                                            </PopoverContent>
-                                        </Popover>
-                                        <FormMessage />
-                                    </FormItem>
-                                );
-                            }}
+                            render={({ field }) => (
+                                <FormItem className="space-y-1 flex flex-col w-full">
+                                    <FormLabel>Budget Category (Optional)</FormLabel>
+                                    <PaCategoryPicker
+                                      value={field.value}
+                                      options={flatPaCategories}
+                                      onChange={field.onChange}
+                                    />
+                                    <FormMessage />
+                                </FormItem>
+                            )}
                         />
                     )}
 
@@ -930,7 +1119,7 @@ export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem
                     <FormField control={form.control} name="frequency" render={({ field }) => (
                         <FormItem>
                         <FormLabel>Frequency</FormLabel>
-                        <Select onValueChange={field.onChange} defaultValue={field.value}>
+                        <Select onValueChange={field.onChange} value={field.value} defaultValue={field.value}>
                             <FormControl>
                             <SelectTrigger><SelectValue placeholder="Select frequency" /></SelectTrigger>
                             </FormControl>
@@ -947,7 +1136,7 @@ export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem
                     )}
                     />
                 </div>
-            </ScrollArea>
+            </div>
             <DialogFooter>
               <Button type="submit" disabled={isSubmitting}>
                 {isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
@@ -964,7 +1153,7 @@ export function BudgetForm({ open, onOpenChange, addBudgetItem, updateBudgetItem
         <DialogHeader>
           <DialogTitle>Update Recurring Item</DialogTitle>
           <DialogDescription>
-            This is a recurring pre-authorized payment. Would you like to update only this specific instance, or the entire recurring series?
+            This is a recurring budget item. Would you like to update only this specific instance, or the entire recurring series?
           </DialogDescription>
         </DialogHeader>
         <DialogFooter className="flex flex-col sm:flex-row gap-2 sm:justify-end mt-4">
