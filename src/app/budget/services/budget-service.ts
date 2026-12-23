@@ -166,8 +166,8 @@ export async function addBudgetItem(db: Firestore, itemData: Omit<BudgetItem, 'i
     const newDocRef = doc(collection(db, BUDGET_COLLECTION));
     let budgetItemQuery, fromAccountQuery, toAccountQuery, destAccountQuery;
     
+    const currentMonth = format(new Date(), 'yyyy-MM');
     if (itemData.type === 'Pre-Authorized Payments' && itemData.budgetCategoryId) {
-      const currentMonth = new Date().toISOString().slice(0, 7);
       budgetItemQuery = query(
         collection(db, MONTHLY_BUDGET_COLLECTION),
         where('month', '==', currentMonth),
@@ -183,9 +183,8 @@ export async function addBudgetItem(db: Firestore, itemData: Omit<BudgetItem, 'i
     // --- ALL WRITES AFTER READS ---
     transaction.set(newDocRef, cleanUndefined(dataWithCompleted));
 
-    // Handle PA Payments budget update
+    // Handle PA Payments budget update (skip if the category already uses a manual 'Default' budget or already has this item)
     if (budgetSnapshot) {
-      const currentMonth = new Date().toISOString().slice(0, 7);
       let budgetItemRef: DocumentReference;
       let currentBudgetItem: MonthlyBudgetItem | null = null;
       if (!budgetSnapshot.empty) {
@@ -196,16 +195,31 @@ export async function addBudgetItem(db: Firestore, itemData: Omit<BudgetItem, 'i
       }
       
       const currentBreakdown = currentBudgetItem?.breakdown || [];
-      const newBreakdown = [...currentBreakdown, { name: itemData.description, amount: itemData.amount }];
-      const newBudgeted = newBreakdown.reduce((sum, item) => sum + item.amount, 0);
-      
-      const dataToSet = {
-        categoryId: itemData.budgetCategoryId,
-        month: currentMonth,
-        budgeted: newBudgeted,
-        breakdown: newBreakdown,
-      };
-      transaction.set(budgetItemRef, cleanUndefined(dataToSet), { merge: true });
+      const hasDefaultItem = currentBreakdown.some(item => item.name === 'Default');
+      const alreadyHasItem = currentBreakdown.some(
+        item => item.name.trim().toLowerCase() === itemData.description.trim().toLowerCase()
+      );
+
+      if (!hasDefaultItem && !alreadyHasItem) {
+        const newBreakdown = [
+          ...currentBreakdown,
+          {
+            name: itemData.description,
+            amount: itemData.amount,
+            recurring: itemData.frequency !== 'One-Time',
+            defaultAmount: itemData.amount,
+          },
+        ];
+        const newBudgeted = newBreakdown.reduce((sum, item) => sum + item.amount, 0);
+        
+        const dataToSet = {
+          categoryId: itemData.budgetCategoryId,
+          month: currentMonth,
+          budgeted: newBudgeted,
+          breakdown: newBreakdown,
+        };
+        transaction.set(budgetItemRef, cleanUndefined(dataToSet), { merge: true });
+      }
     }
   });
 
@@ -318,7 +332,7 @@ async function adjustBalancesForItem(
 }
 
 export async function updateBudgetItem(db: Firestore, id: string, itemData: Partial<Omit<BudgetItem, 'id' | 'originalId'>>, updateType?: 'instance' | 'pattern'): Promise<void> {
-    const currentMonth = new Date().toISOString().slice(0, 7);
+    const currentMonth = format(new Date(), 'yyyy-MM');
     
     // --- QUERY BEFORE TRANSACTION ---
     let preFetchedOverrideSnap: any = null;
@@ -411,8 +425,13 @@ export async function updateBudgetItem(db: Firestore, id: string, itemData: Part
         if (!oldItemData) throw new Error(`Budget item with id ${id} not found.`);
 
         const newData = { ...oldItemData, ...itemData } as BudgetItem;
-        const oldCategoryId = oldItemData.type === 'Pre-Authorized Payments' ? oldItemData.budgetCategoryId : undefined;
-        const newCategoryId = newData.type === 'Pre-Authorized Payments' ? newData.budgetCategoryId : undefined;
+        const budgetSyncFields: (keyof BudgetItem)[] = ['type', 'budgetCategoryId', 'description', 'amount'];
+        const shouldSyncMonthlyBudget = budgetSyncFields.some(
+            (field) => field in itemData && (itemData as any)[field] !== (oldItemData as any)[field]
+        );
+
+        const oldCategoryId = shouldSyncMonthlyBudget && oldItemData.type === 'Pre-Authorized Payments' ? oldItemData.budgetCategoryId : undefined;
+        const newCategoryId = shouldSyncMonthlyBudget && newData.type === 'Pre-Authorized Payments' ? newData.budgetCategoryId : undefined;
 
         let oldBudgetItemSnap: QueryDocumentSnapshot | undefined;
         if (oldCategoryId) {
@@ -450,26 +469,51 @@ export async function updateBudgetItem(db: Firestore, id: string, itemData: Part
              transaction.update(originalItemRef, cleanUndefined(itemData));
         }
         
-        if (oldCategoryId && oldBudgetItemSnap?.exists()) {
-            const budgetData = oldBudgetItemSnap.data() as MonthlyBudgetItem;
-            const filteredBreakdown = budgetData.breakdown?.filter(item => item.name !== oldItemData!.description) || [];
-            const newBudgeted = filteredBreakdown.reduce((sum, item) => sum + item.amount, 0);
-            transaction.update(oldBudgetItemSnap.ref, { budgeted: newBudgeted, breakdown: filteredBreakdown });
-        }
-
-        if (newCategoryId) {
-            let budgetItemRef: DocumentReference;
-            let currentBreakdown: any[] = [];
-            if(newBudgetItemSnap?.exists()) {
-                budgetItemRef = newBudgetItemSnap.ref;
-                currentBreakdown = (newBudgetItemSnap.data() as MonthlyBudgetItem).breakdown?.filter(item => item.name !== oldItemData!.description) || [];
-            } else {
-                budgetItemRef = doc(collection(db, MONTHLY_BUDGET_COLLECTION));
+        if (shouldSyncMonthlyBudget) {
+            if (oldCategoryId && oldCategoryId !== newCategoryId && oldBudgetItemSnap?.exists()) {
+                const budgetData = oldBudgetItemSnap.data() as MonthlyBudgetItem;
+                const filteredBreakdown = budgetData.breakdown?.filter(item => item.name !== oldItemData!.description) || [];
+                const newBudgeted = filteredBreakdown.reduce((sum, item) => sum + item.amount, 0);
+                transaction.update(oldBudgetItemSnap.ref, { budgeted: newBudgeted, breakdown: filteredBreakdown });
             }
 
-            const finalBreakdown = [...currentBreakdown, { name: newData.description, amount: newData.amount }];
-            const finalBudgeted = finalBreakdown.reduce((sum, item) => sum + item.amount, 0);
-            transaction.set(budgetItemRef, cleanUndefined({ categoryId: newCategoryId, month: currentMonth, budgeted: finalBudgeted, breakdown: finalBreakdown }), { merge: true });
+            if (newCategoryId) {
+                let budgetItemRef: DocumentReference;
+                let existingBreakdown: any[] = [];
+                if (newBudgetItemSnap?.exists()) {
+                    budgetItemRef = newBudgetItemSnap.ref;
+                    existingBreakdown = (newBudgetItemSnap.data() as MonthlyBudgetItem).breakdown || [];
+                } else {
+                    budgetItemRef = doc(collection(db, MONTHLY_BUDGET_COLLECTION));
+                }
+
+                const hasExistingNamedItem = existingBreakdown.some(
+                    item => item.name === oldItemData!.description || item.name === newData.description
+                );
+                const hasDefaultItem = existingBreakdown.some(item => item.name === 'Default');
+
+                // Do not duplicate on top of a manual 'Default' budget item unless this PA item was already tracked there
+                if (!hasDefaultItem || hasExistingNamedItem) {
+                    const currentBreakdown = existingBreakdown.filter(
+                        item => item.name !== oldItemData!.description && item.name !== newData.description
+                    );
+                    const finalBreakdown = [
+                        ...currentBreakdown,
+                        {
+                            name: newData.description,
+                            amount: newData.amount,
+                            recurring: newData.frequency !== 'One-Time',
+                            defaultAmount: newData.amount,
+                        },
+                    ];
+                    const finalBudgeted = finalBreakdown.reduce((sum, item) => sum + item.amount, 0);
+                    transaction.set(
+                        budgetItemRef,
+                        cleanUndefined({ categoryId: newCategoryId, month: currentMonth, budgeted: finalBudgeted, breakdown: finalBreakdown }),
+                        { merge: true }
+                    );
+                }
+            }
         }
     });
 }
