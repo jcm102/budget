@@ -171,6 +171,14 @@ export interface MileageLog extends BaseExpense {
 
 export type SavingsRecurrence = 'None' | 'Quarterly' | 'Semi-Annually' | 'Annually' | 'Bi-Annually' | 'Semi-Annually (Custom)';
 
+export interface SinkingFundMilestone {
+  id: string;
+  dueDate: string; // Local date string 'yyyy-MM-dd'
+  amount: number;
+  label?: string;
+  completed?: boolean;
+}
+
 export interface SavingsItem {
   id: string;
   accountId: string;
@@ -191,6 +199,7 @@ export interface SavingsItem {
   categoryId?: string | null;
   status?: 'active' | 'inactive';
   activatedAt?: string | null;
+  milestones?: SinkingFundMilestone[];
   previousCycles?: {
     dueDate: string;
     totalCost: number;

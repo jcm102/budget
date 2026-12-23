@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { format, addMonths, subMonths } from 'date-fns';
 import {
@@ -11,6 +11,7 @@ import {
   MinusCircle,
   Info,
   ChevronDown,
+  ChevronRight as ChevronRightSmall,
   MoreHorizontal,
   RotateCcw,
   ArrowRightLeft,
@@ -26,9 +27,13 @@ import {
   AlertTriangle,
   Repeat,
   RefreshCw,
+  CalendarDays,
+  ChevronsDownUp,
+  ChevronsUpDown,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
-import type { SavingsItem, Category, SubscriptionItem } from '@/types';
+import { Checkbox } from '@/components/ui/checkbox';
+import type { SavingsItem, Category, SubscriptionItem, SinkingFundMilestone } from '@/types';
 import * as z from 'zod';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -269,6 +274,7 @@ function FundsTable({
   subscriptionsByFundId,
   syncingFundId,
   onSyncFromSubscription,
+  onToggleMilestoneCompleted,
 }: {
   items: SavingsItem[];
   sortConfig: SortConfig;
@@ -283,8 +289,14 @@ function FundsTable({
   subscriptionsByFundId: Record<string, SubscriptionItem[]>;
   syncingFundId: string | null;
   onSyncFromSubscription: (subId: string, fundId: string) => void;
+  onToggleMilestoneCompleted: (item: SavingsItem, milestoneId: string) => void;
 }) {
   const hasUsdItems = useMemo(() => items.some(i => i.currency === 'USD'), [items]);
+  const [expandedMilestones, setExpandedMilestones] = useState<Record<string, boolean>>({});
+
+  const toggleMilestoneExpand = (fundId: string) => {
+    setExpandedMilestones(prev => ({ ...prev, [fundId]: !prev[fundId] }));
+  };
 
   const sortedItems = useMemo(() => {
     const sortableItems = [...items];
@@ -374,14 +386,49 @@ function FundsTable({
             const drift = singleSub
               ? detectSubscriptionFundDrift(singleSub, item, linkedSubs.length)
               : { isDrifted: false, reasons: [] };
+            const milestones = Array.isArray(item.milestones) && item.milestones.length > 0
+              ? [...item.milestones].sort((a, b) => a.dueDate.localeCompare(b.dueDate))
+              : [];
+            const hasMilestones = milestones.length > 0;
+            const isMilestonesOpen = Boolean(expandedMilestones[item.id]);
+            const uncompletedCount = milestones.filter(m => !m.completed).length;
 
             return (
-              <TableRow key={item.id} className={cn(item.status === 'inactive' && 'opacity-60 bg-muted/20')}>
+              <React.Fragment key={item.id}>
+              <TableRow className={cn(item.status === 'inactive' && 'opacity-60 bg-muted/20')}>
                 <TableCell className="font-medium">
                   <div className="flex items-center gap-1.5 flex-wrap">
+                    {hasMilestones && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-6 w-6 -ml-1.5 shrink-0"
+                        title={isMilestonesOpen ? 'Hide target dates' : 'Show target dates'}
+                        onClick={() => toggleMilestoneExpand(item.id)}
+                      >
+                        {isMilestonesOpen ? (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronRightSmall className="h-3.5 w-3.5" />
+                        )}
+                      </Button>
+                    )}
                     <Link href={`/sinking-funds/${item.id}`} className="hover:underline">
                       {item.name}
                     </Link>
+                    {hasMilestones && (
+                      <button
+                        type="button"
+                        onClick={() => toggleMilestoneExpand(item.id)}
+                        className="inline-flex items-center"
+                      >
+                        <Badge variant="outline" className="text-[10px] px-1.5 py-0 gap-1 hover:bg-accent">
+                          <CalendarDays className="h-2.5 w-2.5" />
+                          {uncompletedCount}/{milestones.length} dates
+                        </Badge>
+                      </button>
+                    )}
                     {item.currency === 'USD' && (
                       <Badge variant="outline" className="text-[10px] px-1.5 py-0">
                         USD
@@ -580,6 +627,52 @@ function FundsTable({
                   </div>
                 </TableCell>
               </TableRow>
+              {hasMilestones && isMilestonesOpen && milestones.map((ms: SinkingFundMilestone) => {
+                const isNextActive = !ms.completed && ms.dueDate === item.dueDate;
+                return (
+                  <TableRow
+                    key={`${item.id}-ms-${ms.id}`}
+                    className={cn('bg-muted/25 hover:bg-muted/40 text-xs', ms.completed && 'opacity-60')}
+                  >
+                    <TableCell className="pl-10">
+                      <div className="flex items-center gap-2">
+                        <Checkbox
+                          checked={Boolean(ms.completed)}
+                          onCheckedChange={() => onToggleMilestoneCompleted(item, ms.id)}
+                          aria-label={`Mark ${ms.label || ms.dueDate} completed`}
+                        />
+                        <span className={cn('font-medium', ms.completed && 'line-through')}>
+                          {ms.label || format(parseLocalDate(ms.dueDate), 'MMM d, yyyy')}
+                        </span>
+                        {isNextActive && (
+                          <Badge variant="default" className="text-[10px] px-1.5 py-0">
+                            Active Target
+                          </Badge>
+                        )}
+                        {ms.completed && (
+                          <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                            Done
+                          </Badge>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell />
+                    <TableCell className="text-right font-medium whitespace-nowrap">
+                      {formatCurrency(ms.amount, item.currency)}
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {ms.completed ? 'Completed' : isNextActive ? 'Saving now' : 'Upcoming'}
+                    </TableCell>
+                    <TableCell />
+                    <TableCell className="whitespace-nowrap">
+                      {ms.dueDate ? format(parseLocalDate(ms.dueDate), 'MMM d, yyyy') : '-'}
+                    </TableCell>
+                    {hasUsdItems && <TableCell />}
+                    <TableCell className="no-print" />
+                  </TableRow>
+                );
+              })}
+              </React.Fragment>
             );
           })}
         </TableBody>
@@ -622,6 +715,7 @@ export function SinkingFundTable() {
   const [syncingFundId, setSyncingFundId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [openCategories, setOpenCategories] = useState<string[]>([]);
 
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<SavingsItem | null>(null);
@@ -677,6 +771,22 @@ export function SinkingFundTable() {
     } finally {
       setSyncingFundId(null);
     }
+  };
+
+  const handleToggleMilestoneCompleted = async (item: SavingsItem, milestoneId: string) => {
+    const rawItem = savingsItems.find(s => s.id === item.id);
+    if (!rawItem?.milestones) return;
+    const updatedMilestones = rawItem.milestones.map(m =>
+      m.id === milestoneId ? { ...m, completed: !m.completed } : m
+    );
+    const sorted = [...updatedMilestones].sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+    const nextUncompleted = sorted.find(m => !m.completed) || sorted[0];
+
+    await updateSavingsItem(rawItem.id, {
+      milestones: sorted,
+      dueDate: nextUncompleted?.dueDate || null,
+      totalCost: nextUncompleted?.amount || null,
+    });
   };
 
   // Month navigation — defaults to the current month
@@ -885,6 +995,27 @@ export function SinkingFundTable() {
 
   const hasFilters = searchQuery.trim() !== '' || statusFilter !== 'all';
 
+  const allCategoryKeys = useMemo(
+    () => groupedFunds.map(g => g.category?.id || 'uncategorized'),
+    [groupedFunds]
+  );
+
+  // Auto-expand matching groups when actively searching so results are visible immediately
+  useEffect(() => {
+    if (searchQuery.trim() !== '') {
+      setOpenCategories(allCategoryKeys);
+    }
+  }, [searchQuery, allCategoryKeys]);
+
+  const anyCategoryOpen = openCategories.length > 0;
+  const handleToggleAllCategories = () => {
+    if (anyCategoryOpen) {
+      setOpenCategories([]);
+    } else {
+      setOpenCategories(allCategoryKeys);
+    }
+  };
+
   return (
     <>
       <SinkingFundForm
@@ -1088,7 +1219,7 @@ export function SinkingFundTable() {
               className="pl-9"
             />
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Select value={statusFilter} onValueChange={setStatusFilter}>
               <SelectTrigger className="w-[195px]">
                 <SelectValue placeholder="Filter funds" />
@@ -1102,6 +1233,27 @@ export function SinkingFundTable() {
                 <SelectItem value="subscriptions">Linked to Subscriptions</SelectItem>
               </SelectContent>
             </Select>
+            {allCategoryKeys.length > 0 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-10"
+                onClick={handleToggleAllCategories}
+              >
+                {anyCategoryOpen ? (
+                  <>
+                    <ChevronsDownUp className="h-4 w-4 mr-1.5" />
+                    Collapse All
+                  </>
+                ) : (
+                  <>
+                    <ChevronsUpDown className="h-4 w-4 mr-1.5" />
+                    Expand All
+                  </>
+                )}
+              </Button>
+            )}
             {hasFilters && (
               <Button
                 type="button"
@@ -1127,7 +1279,8 @@ export function SinkingFundTable() {
           <Accordion
             type="multiple"
             className="w-full"
-            defaultValue={groupedFunds.map(g => g.category?.id || 'uncategorized')}
+            value={openCategories}
+            onValueChange={setOpenCategories}
           >
             {groupedFunds.map(({ category, items }) => {
               const categoryTotalMonthly = items.reduce((sum, item) => {
@@ -1184,6 +1337,7 @@ export function SinkingFundTable() {
                       subscriptionsByFundId={subscriptionsByFundId}
                       syncingFundId={syncingFundId}
                       onSyncFromSubscription={handleSyncFromSubscription}
+                      onToggleMilestoneCompleted={handleToggleMilestoneCompleted}
                     />
                   </AccordionContent>
                 </AccordionItem>

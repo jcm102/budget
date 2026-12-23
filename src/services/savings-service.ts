@@ -33,10 +33,56 @@ export async function getSavingsItems(accountId: string): Promise<SavingsItem[]>
 }
 
 function getActiveCycle(item: any, referenceDate?: Date) {
+  const today = referenceDate ?? new Date();
+
+  if (Array.isArray(item.milestones) && item.milestones.length > 0) {
+    const sorted = [...item.milestones]
+      .filter((m: any) => Boolean(m.dueDate))
+      .sort((a: any, b: any) => String(a.dueDate).localeCompare(String(b.dueDate)));
+    const uncompleted = sorted.filter((m: any) => !m.completed);
+
+    if (uncompleted.length > 0) {
+      let earlierUncompletedSum = 0;
+
+      for (let i = 0; i < uncompleted.length; i++) {
+        const m = uncompleted[i];
+        const dueDateObj = parseLocalDate(m.dueDate);
+        const monthsRemaining =
+          (dueDateObj.getFullYear() - today.getFullYear()) * 12 +
+          (dueDateObj.getMonth() - today.getMonth());
+
+        if (monthsRemaining > 0) {
+          const idxInAll = sorted.findIndex((x: any) => x.id === m.id);
+          const previousMilestoneDate = idxInAll > 0 ? sorted[idxInAll - 1].dueDate : null;
+          return {
+            dueDate: m.dueDate,
+            totalCost: m.amount || 0,
+            goal: item.goal || 0,
+            cycleStartDate: previousMilestoneDate || item.activatedAt || null,
+            priorUncompletedAmount: earlierUncompletedSum,
+          };
+        }
+
+        earlierUncompletedSum += m.amount || 0;
+      }
+
+      const earliest = uncompleted[0];
+      return {
+        dueDate: earliest.dueDate,
+        totalCost: earliest.amount || 0,
+        goal: item.goal || 0,
+        cycleStartDate: item.activatedAt || null,
+        priorUncompletedAmount: 0,
+      };
+    }
+  }
+
   const currentCycle = {
     dueDate: item.dueDate,
     totalCost: item.totalCost || 0,
     goal: item.goal || 0,
+    cycleStartDate: item.activatedAt || null,
+    priorUncompletedAmount: 0,
   };
 
   if (!item.previousCycles || item.previousCycles.length === 0) {
@@ -44,26 +90,21 @@ function getActiveCycle(item: any, referenceDate?: Date) {
   }
 
   const allCycles = [...item.previousCycles, currentCycle].filter(c => c.dueDate);
-  allCycles.sort((a, b) => new Date(a.dueDate!).getTime() - new Date(b.dueDate!).getTime());
+  allCycles.sort((a, b) => parseLocalDate(a.dueDate!).getTime() - parseLocalDate(b.dueDate!).getTime());
 
-  const today = referenceDate ?? new Date();
-  
   for (const cycle of allCycles) {
     if (cycle.dueDate) {
-      const parts = cycle.dueDate.split('T')[0].split('-');
-      if (parts.length === 3) {
-        const year = parseInt(parts[0], 10);
-        const month = parseInt(parts[1], 10) - 1;
-        const day = parseInt(parts[2], 10);
-        const dueDateObj = new Date(year, month, day);
+      const dueDateObj = parseLocalDate(cycle.dueDate);
+      const yearDiff = dueDateObj.getFullYear() - today.getFullYear();
+      const monthDiff = dueDateObj.getMonth() - today.getMonth();
+      const monthsRemaining = yearDiff * 12 + monthDiff;
 
-        const yearDiff = dueDateObj.getFullYear() - today.getFullYear();
-        const monthDiff = dueDateObj.getMonth() - today.getMonth();
-        const monthsRemaining = yearDiff * 12 + monthDiff;
-
-        if (monthsRemaining > 0) {
-          return cycle;
-        }
+      if (monthsRemaining > 0) {
+        return {
+          ...cycle,
+          cycleStartDate: item.activatedAt || null,
+          priorUncompletedAmount: 0,
+        };
       }
     }
   }
@@ -104,32 +145,29 @@ function calculateMonthlyAmount(item: any, targetMonthStr?: string): number {
   }
 
   const totalCost = activeCycle.totalCost || 0;
+  const effectiveSaved = Math.max(0, (item.amount || 0) - (activeCycle.priorUncompletedAmount || 0));
 
   // Fully funded funds do not require further monthly contributions
-  if (totalCost > 0 && (item.amount || 0) >= totalCost) {
+  if (totalCost > 0 && effectiveSaved >= totalCost) {
     return 0;
   }
 
   if (activeCycle.dueDate) {
-    const parts = activeCycle.dueDate.split('T')[0].split('-');
-    if (parts.length === 3) {
-      const year = parseInt(parts[0], 10);
-      const month = parseInt(parts[1], 10) - 1;
-      const day = parseInt(parts[2], 10);
-      const dueDate = new Date(year, month, day);
+    const dueDate = parseLocalDate(activeCycle.dueDate);
 
-      const monthsUntilDue = (dueDate.getFullYear() - refDate.getFullYear()) * 12 + (dueDate.getMonth() - refDate.getMonth());
-      if (monthsUntilDue <= 0) {
-        return 0;
-      }
-
-      const startRefDate = item.activatedAt ? parseLocalDate(item.activatedAt) : refDate;
-      const totalMonths = (dueDate.getFullYear() - startRefDate.getFullYear()) * 12 + (dueDate.getMonth() - startRefDate.getMonth());
-      const divisor = totalMonths > 0 ? totalMonths : monthsUntilDue;
-      const plannedMonthly = totalCost / divisor;
-      const remainingCost = Math.max(0, totalCost - (item.amount || 0));
-      return Math.min(plannedMonthly, remainingCost);
+    const monthsUntilDue = (dueDate.getFullYear() - refDate.getFullYear()) * 12 + (dueDate.getMonth() - refDate.getMonth());
+    if (monthsUntilDue <= 0) {
+      return 0;
     }
+
+    const startRefDate = activeCycle.cycleStartDate
+      ? parseLocalDate(activeCycle.cycleStartDate)
+      : refDate;
+    const totalMonths = (dueDate.getFullYear() - startRefDate.getFullYear()) * 12 + (dueDate.getMonth() - startRefDate.getMonth());
+    const divisor = totalMonths > 0 ? totalMonths : monthsUntilDue;
+    const plannedMonthly = totalCost / divisor;
+    const remainingCost = Math.max(0, totalCost - effectiveSaved);
+    return Math.min(plannedMonthly, remainingCost);
   }
 
   // If no due date, fall back to recurrence

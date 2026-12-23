@@ -2,7 +2,7 @@
 
 import { useMemo } from 'react';
 import Link from 'next/link';
-import { format } from 'date-fns';
+import { differenceInCalendarDays, format, startOfDay } from 'date-fns';
 import {
   AlertTriangle,
   CalendarClock,
@@ -40,27 +40,77 @@ export function UpcomingDueStrip({
   onEdit,
 }: UpcomingDueStripProps) {
   const upcoming = useMemo(() => {
-    return items
-      .filter(item => item.status !== 'inactive' && Boolean(item.dueDate) && (item.totalCost || 0) > 0)
-      .map(item => {
+    const today = startOfDay(new Date());
+    const entries: {
+      key: string;
+      item: SavingsItem;
+      displayName: string;
+      dueDate: string;
+      days: number;
+      savedCad: number;
+      goalCad: number;
+      shortCad: number;
+      pct: number;
+    }[] = [];
+
+    for (const item of items) {
+      if (item.status === 'inactive') continue;
+      const rate = getExchangeRateForItem(item, exchangeRate);
+
+      if (Array.isArray(item.milestones) && item.milestones.length > 0) {
+        const uncompleted = [...item.milestones]
+          .filter(m => !m.completed && Boolean(m.dueDate) && (m.amount || 0) > 0)
+          .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+
+        let priorAmount = 0;
+        for (const ms of uncompleted) {
+          const days = differenceInCalendarDays(parseLocalDate(ms.dueDate), today);
+          if (days <= 60) {
+            const effectiveSavedNative = Math.max(0, (item.amount || 0) - priorAmount);
+            const savedCad = Math.min(ms.amount, effectiveSavedNative) * rate;
+            const goalCad = ms.amount * rate;
+            const shortCad = Math.max(0, goalCad - savedCad);
+            const pct = goalCad > 0 ? Math.min(100, (savedCad / goalCad) * 100) : 0;
+
+            entries.push({
+              key: `${item.id}:${ms.id}`,
+              item,
+              displayName: ms.label ? `${item.name} — ${ms.label}` : item.name,
+              dueDate: ms.dueDate,
+              days,
+              savedCad,
+              goalCad,
+              shortCad,
+              pct,
+            });
+          }
+          priorAmount += ms.amount;
+        }
+      } else if (item.dueDate && (item.totalCost || 0) > 0) {
         const health = getFundingHealth(item);
-        const rate = getExchangeRateForItem(item, exchangeRate);
-        const savedCad = (item.amount || 0) * rate;
-        const goalCad = (item.totalCost || 0) * rate;
-        const shortCad = Math.max(0, goalCad - savedCad);
-        const pct = goalCad > 0 ? Math.min(100, (savedCad / goalCad) * 100) : 0;
-        return {
-          item,
-          health,
-          days: health.daysUntilDue,
-          savedCad,
-          goalCad,
-          shortCad,
-          pct,
-        };
-      })
-      .filter(entry => entry.days !== null && entry.days <= 60)
-      .sort((a, b) => (a.days ?? 9999) - (b.days ?? 9999));
+        const days = health.daysUntilDue;
+        if (days !== null && days <= 60) {
+          const savedCad = (item.amount || 0) * rate;
+          const goalCad = (item.totalCost || 0) * rate;
+          const shortCad = Math.max(0, goalCad - savedCad);
+          const pct = goalCad > 0 ? Math.min(100, (savedCad / goalCad) * 100) : 0;
+
+          entries.push({
+            key: item.id,
+            item,
+            displayName: item.name,
+            dueDate: item.dueDate,
+            days,
+            savedCad,
+            goalCad,
+            shortCad,
+            pct,
+          });
+        }
+      }
+    }
+
+    return entries.sort((a, b) => a.days - b.days);
   }, [items, exchangeRate]);
 
   const totalShortfallCad = useMemo(
@@ -103,20 +153,20 @@ export function UpcomingDueStrip({
       </CardHeader>
       <CardContent>
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-          {upcoming.map(({ item, days, savedCad, goalCad, shortCad, pct }) => {
+          {upcoming.map(({ key, item, displayName, dueDate, days, savedCad, goalCad, shortCad, pct }) => {
             const isFunded = shortCad <= 0.01;
-            const isOverdue = days !== null && days < 0;
+            const isOverdue = days < 0;
             const linkedSubs = subscriptionsByFundId[item.id] || [];
 
             let dueText = '';
             if (days === 0) dueText = 'Due today';
             else if (days === 1) dueText = 'Tomorrow';
-            else if (isOverdue) dueText = `Overdue ${Math.abs(days!)}d`;
+            else if (isOverdue) dueText = `Overdue ${Math.abs(days)}d`;
             else dueText = `In ${days}d`;
 
             return (
               <div
-                key={item.id}
+                key={key}
                 className={cn(
                   'rounded-lg border p-3.5 flex flex-col justify-between gap-2.5 bg-card',
                   isFunded && 'border-emerald-500/40 bg-emerald-50/30 dark:bg-emerald-950/15',
@@ -131,7 +181,7 @@ export function UpcomingDueStrip({
                         href={`/sinking-funds/${item.id}`}
                         className="font-semibold text-sm hover:underline truncate block"
                       >
-                        {item.name}
+                        {displayName}
                       </Link>
                       <div className="flex items-center gap-1.5 flex-wrap mt-1">
                         <Badge
@@ -178,7 +228,7 @@ export function UpcomingDueStrip({
                       <span>
                         {formatCad(savedCad)} / {formatCad(goalCad)}
                       </span>
-                      <span>{format(parseLocalDate(item.dueDate), 'MMM d, yyyy')}</span>
+                      <span>{format(parseLocalDate(dueDate), 'MMM d, yyyy')}</span>
                     </div>
                   </div>
                 </div>

@@ -6,6 +6,7 @@ import { format } from 'date-fns';
 import {
   ArrowLeft,
   ArrowUpRight,
+  CalendarDays,
   CheckCircle2,
   RefreshCw,
   Repeat,
@@ -189,6 +190,51 @@ export function SinkingFundClientPage({ fundId, initialTransactions }: SinkingFu
                 </Card>
               </div>
             </div>
+
+            {Array.isArray(fundDetails.milestones) && fundDetails.milestones.length > 0 && (
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base flex items-center gap-2">
+                    <CalendarDays className="h-4 w-4 text-primary" />
+                    Scheduled Target Dates ({fundDetails.milestones.length})
+                  </CardTitle>
+                  <CardDescription>
+                    Multiple payout targets tracked under this sinking fund.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <div className="divide-y">
+                    {[...fundDetails.milestones]
+                      .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
+                      .map(ms => {
+                        const isNext = !ms.completed && ms.dueDate === fundDetails.dueDate;
+                        return (
+                          <div key={ms.id} className="py-2.5 flex items-center justify-between gap-2 text-sm">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className={ms.completed ? 'line-through text-muted-foreground' : 'font-medium'}>
+                                {ms.label || formatSafeDate(ms.dueDate)}
+                              </span>
+                              <span className="text-xs text-muted-foreground">
+                                {formatSafeDate(ms.dueDate)}
+                              </span>
+                              {ms.completed ? (
+                                <Badge variant="secondary" className="text-[10px]">Completed</Badge>
+                              ) : isNext ? (
+                                <Badge variant="default" className="text-[10px]">Active Target</Badge>
+                              ) : (
+                                <Badge variant="outline" className="text-[10px]">Upcoming</Badge>
+                              )}
+                            </div>
+                            <div className="font-semibold">
+                              {formatCurrency(ms.amount, fundDetails.currency)}
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                </CardContent>
+              </Card>
+            )}
 
             {linkedSubscriptions.length > 0 && (
               <Card>
