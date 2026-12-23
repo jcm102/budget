@@ -17,6 +17,7 @@ import * as SavingsService from '@/services/savings-service';
 const SUBSCRIPTION_COLLECTION = 'subscriptions';
 const MONTHLY_BUDGET_ITEMS_COLLECTION = 'monthly-budget-items';
 const SAVINGS_COLLECTION = 'sinking-funds';
+const ACCOUNTS_COLLECTION = 'transferees';
 
 function parseLocalDate(dateStr: string): Date {
   if (!dateStr) return new Date();
@@ -151,15 +152,25 @@ function normalizeMultiItemSummary(data: Record<string, any>): Record<string, an
   };
 }
 
-async function updateMonthlyBudget(
-  transaction: admin.firestore.Transaction,
-  budgetItemsSnapshot: admin.firestore.QuerySnapshot | null,
-  oldBudgetItemsSnapshot: admin.firestore.QuerySnapshot | null,
+async function resolveAccountName(accountId?: string | null): Promise<string | null> {
+  if (!accountId) return null;
+  try {
+    const snap = await db.collection(ACCOUNTS_COLLECTION).doc(accountId).get();
+    if (!snap.exists) return null;
+    const data = snap.data();
+    return typeof data?.name === 'string' && data.name.trim() ? data.name.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+async function syncSubscriptionBudgetForMonth(
+  month: string,
   subscription: SubscriptionItem | null,
   currentRate: number,
+  paymentMethod: string | null,
   oldSubscriptionData?: SubscriptionItem
 ) {
-  const currentMonth = format(new Date(), 'yyyy-MM');
   // Prevent Monthly Budget double-counting: if a subscription is linked to a Sinking Fund,
   // its monthly reserve is already included in the Sinking Funds budget category.
   const shouldIncludeInBudget =
@@ -168,43 +179,102 @@ async function updateMonthlyBudget(
     !subscription.sinkingFundId &&
     isBillableStatus(subscription.status);
 
-  const sameBudgetDoc =
-    oldBudgetItemsSnapshot &&
-    budgetItemsSnapshot &&
-    !oldBudgetItemsSnapshot.empty &&
-    !budgetItemsSnapshot.empty &&
-    oldBudgetItemsSnapshot.docs[0].id === budgetItemsSnapshot.docs[0].id;
+  const oldCategoryId = oldSubscriptionData?.budgetCategoryId || null;
+  const newCategoryId = shouldIncludeInBudget ? subscription!.budgetCategoryId || null : null;
 
-  if (oldBudgetItemsSnapshot && !oldBudgetItemsSnapshot.empty && oldSubscriptionData && (!sameBudgetDoc || !shouldIncludeInBudget)) {
-    const oldBudgetDoc = oldBudgetItemsSnapshot.docs[0];
-    const oldBudgetData = oldBudgetDoc.data() as MonthlyBudgetItem;
-    const newBreakdown = oldBudgetData.breakdown?.filter(b => b.name !== oldSubscriptionData.serviceName) || [];
-    const newBudgeted = newBreakdown.reduce((sum, item) => sum + item.amount, 0);
-    transaction.update(oldBudgetDoc.ref, { breakdown: newBreakdown, budgeted: newBudgeted });
-  }
+  // 1. Remove from old category if removed, paused/cancelled, linked to sinking fund, or moved categories
+  if (oldCategoryId && oldSubscriptionData && oldCategoryId !== newCategoryId) {
+    const oldSnap = await db
+      .collection(MONTHLY_BUDGET_ITEMS_COLLECTION)
+      .where('month', '==', month)
+      .where('categoryId', '==', oldCategoryId)
+      .get();
 
-  if (shouldIncludeInBudget && subscription && subscription.budgetCategoryId && budgetItemsSnapshot) {
-    const newMonthlyCost = Math.round(getMonthlyCostCad(subscription, currentRate) * 100) / 100;
-    if (budgetItemsSnapshot.empty) {
-      const newBudgetItemRef = db.collection(MONTHLY_BUDGET_ITEMS_COLLECTION).doc();
-      transaction.set(newBudgetItemRef, {
-        categoryId: subscription.budgetCategoryId,
-        month: currentMonth,
-        budgeted: newMonthlyCost,
-        breakdown: [{ name: subscription.serviceName, amount: newMonthlyCost }],
-      });
-    } else {
-      const budgetDoc = budgetItemsSnapshot.docs[0];
-      const budgetData = budgetDoc.data() as MonthlyBudgetItem;
-      const nameToFilter = oldSubscriptionData ? oldSubscriptionData.serviceName : subscription.serviceName;
-      const existingBreakdown = budgetData.breakdown?.filter(
-        b => b.name !== nameToFilter && b.name !== subscription.serviceName
-      ) || [];
-      const newBreakdown = [...existingBreakdown, { name: subscription.serviceName, amount: newMonthlyCost }];
-      const newBudgeted = newBreakdown.reduce((sum, item) => sum + item.amount, 0);
-      transaction.update(budgetDoc.ref, { breakdown: newBreakdown, budgeted: newBudgeted });
+    if (!oldSnap.empty) {
+      const oldDoc = oldSnap.docs[0];
+      const oldData = oldDoc.data() as MonthlyBudgetItem;
+      const newBreakdown = (oldData.breakdown || []).filter(
+        b => b.name !== oldSubscriptionData.serviceName
+      );
+      const newBudgeted = Math.round(
+        newBreakdown.reduce((sum, item) => sum + (Number(item.amount) || 0), 0) * 100
+      ) / 100;
+      await oldDoc.ref.update({ breakdown: newBreakdown, budgeted: newBudgeted });
     }
   }
+
+  // 2. Upsert into target category for this month
+  if (shouldIncludeInBudget && subscription && newCategoryId) {
+    const newMonthlyCost = Math.round(getMonthlyCostCad(subscription, currentRate) * 100) / 100;
+    const newSubEntry: Record<string, any> = {
+      name: subscription.serviceName,
+      amount: newMonthlyCost,
+      defaultAmount: newMonthlyCost,
+      recurring: true,
+      paymentMethod: paymentMethod || null,
+    };
+
+    const targetSnap = await db
+      .collection(MONTHLY_BUDGET_ITEMS_COLLECTION)
+      .where('month', '==', month)
+      .where('categoryId', '==', newCategoryId)
+      .get();
+
+    if (targetSnap.empty) {
+      await db.collection(MONTHLY_BUDGET_ITEMS_COLLECTION).add({
+        categoryId: newCategoryId,
+        month,
+        budgeted: newMonthlyCost,
+        breakdown: [newSubEntry],
+      });
+    } else {
+      const budgetDoc = targetSnap.docs[0];
+      const budgetData = budgetDoc.data() as MonthlyBudgetItem;
+      const oldName = oldSubscriptionData?.serviceName;
+      const existingBreakdown = (budgetData.breakdown || []).filter(
+        b => b.name !== subscription.serviceName && (!oldName || b.name !== oldName)
+      );
+      const newBreakdown = [...existingBreakdown, newSubEntry];
+      const newBudgeted = Math.round(
+        newBreakdown.reduce((sum, item) => sum + (Number(item.amount) || 0), 0) * 100
+      ) / 100;
+      await budgetDoc.ref.update({ breakdown: newBreakdown, budgeted: newBudgeted });
+    }
+  }
+}
+
+async function syncSubscriptionToMonthlyBudgets(
+  subscription: SubscriptionItem | null,
+  oldSubscriptionData?: SubscriptionItem
+) {
+  const today = new Date();
+  const months = [
+    format(today, 'yyyy-MM'),
+    format(addMonths(today, 1), 'yyyy-MM'),
+  ];
+
+  const [currentRate, paymentMethod] = await Promise.all([
+    SettingsService.getExchangeRate(),
+    subscription ? resolveAccountName(subscription.accountId) : Promise.resolve(null),
+  ]);
+
+  for (const month of months) {
+    await syncSubscriptionBudgetForMonth(
+      month,
+      subscription,
+      currentRate,
+      paymentMethod,
+      oldSubscriptionData
+    );
+    await SavingsService.syncWealthsimpleTransfer(month);
+  }
+}
+
+export async function syncSubscriptionToBudget(subscriptionId: string): Promise<void> {
+  const snap = await db.collection(SUBSCRIPTION_COLLECTION).doc(subscriptionId).get();
+  if (!snap.exists) throw new Error('Subscription not found');
+  const sub = { id: snap.id, ...snap.data() } as SubscriptionItem;
+  await syncSubscriptionToMonthlyBudgets(sub, sub);
 }
 
 export async function getSubscriptions(accountId: string = 'all'): Promise<SubscriptionItem[]> {
@@ -236,63 +306,31 @@ export async function addSubscription(itemData: Omit<SubscriptionItem, 'id'>): P
       ...itemData,
     })
   );
-  const newSubscription = { id: newDocRef.id, ...cleanedData } as SubscriptionItem;
-  const currentMonth = format(new Date(), 'yyyy-MM');
-  const currentRate = await SettingsService.getExchangeRate();
+  await newDocRef.set(cleanedData);
 
-  await db.runTransaction(async (transaction) => {
-    let budgetItemsSnapshot: FirebaseFirestore.QuerySnapshot | null = null;
-    if (newSubscription.budgetCategoryId && isBillableStatus(newSubscription.status)) {
-      budgetItemsSnapshot = await db.collection(MONTHLY_BUDGET_ITEMS_COLLECTION)
-        .where('month', '==', currentMonth)
-        .where('categoryId', '==', newSubscription.budgetCategoryId)
-        .get();
-    }
-    transaction.set(newDocRef, cleanedData);
-    if (newSubscription.budgetCategoryId && isBillableStatus(newSubscription.status)) {
-      await updateMonthlyBudget(transaction, budgetItemsSnapshot, null, newSubscription, currentRate);
-    }
-  });
+  const newSubscription = { id: newDocRef.id, ...cleanedData } as SubscriptionItem;
+  if (newSubscription.budgetCategoryId) {
+    await syncSubscriptionToMonthlyBudgets(newSubscription);
+  }
 
   const docSnap = await newDocRef.get();
   return { id: docSnap.id, ...(docSnap.data() as Omit<SubscriptionItem, 'id'>) };
 }
 
 export async function updateSubscription(id: string, itemData: Partial<Omit<SubscriptionItem, 'id'>>): Promise<void> {
-  const currentMonth = format(new Date(), 'yyyy-MM');
-  const currentRate = await SettingsService.getExchangeRate();
   const cleanedPatch = normalizeMultiItemSummary(stripUndefined(itemData as Record<string, any>));
+  const itemRef = db.collection(SUBSCRIPTION_COLLECTION).doc(id);
+  const itemSnap = await itemRef.get();
+  if (!itemSnap.exists) throw new Error('Subscription not found');
 
-  await db.runTransaction(async (transaction) => {
-    const itemRef = db.collection(SUBSCRIPTION_COLLECTION).doc(id);
-    const itemSnap = await transaction.get(itemRef);
-    if (!itemSnap.exists) throw new Error('Subscription not found');
-    const oldData = { id, ...itemSnap.data() } as SubscriptionItem;
-    const newData = { ...oldData, ...cleanedPatch, id } as SubscriptionItem;
+  const oldData = { id, ...itemSnap.data() } as SubscriptionItem;
+  const newData = { ...oldData, ...cleanedPatch, id } as SubscriptionItem;
 
-    let budgetItemsSnapshot: FirebaseFirestore.QuerySnapshot | null = null;
-    if (newData.budgetCategoryId) {
-      budgetItemsSnapshot = await db.collection(MONTHLY_BUDGET_ITEMS_COLLECTION)
-        .where('month', '==', currentMonth)
-        .where('categoryId', '==', newData.budgetCategoryId)
-        .get();
-    }
+  await itemRef.update(cleanedPatch);
 
-    let oldBudgetItemsSnapshot: FirebaseFirestore.QuerySnapshot | null = null;
-    if (oldData?.budgetCategoryId && oldData.budgetCategoryId !== newData.budgetCategoryId) {
-      oldBudgetItemsSnapshot = await db.collection(MONTHLY_BUDGET_ITEMS_COLLECTION)
-        .where('month', '==', currentMonth)
-        .where('categoryId', '==', oldData.budgetCategoryId)
-        .get();
-    } else if (oldData?.budgetCategoryId && oldData.budgetCategoryId === newData.budgetCategoryId) {
-      oldBudgetItemsSnapshot = budgetItemsSnapshot;
-    }
-
-    transaction.update(itemRef, cleanedPatch);
-    if (newData.budgetCategoryId || oldData?.budgetCategoryId) {
-      await updateMonthlyBudget(transaction, budgetItemsSnapshot, oldBudgetItemsSnapshot, newData, currentRate, oldData);
-    }
-  });
+  if (newData.budgetCategoryId || oldData?.budgetCategoryId) {
+    await syncSubscriptionToMonthlyBudgets(newData, oldData);
+  }
 }
 
 export async function renewSubscription(
@@ -511,26 +549,14 @@ export async function renewSubscriptionWithSinkingFund(options: {
 }
 
 export async function deleteSubscription(id: string): Promise<void> {
-  const currentMonth = format(new Date(), 'yyyy-MM');
-  const currentRate = await SettingsService.getExchangeRate();
+  const itemRef = db.collection(SUBSCRIPTION_COLLECTION).doc(id);
+  const itemSnap = await itemRef.get();
+  if (!itemSnap.exists) throw new Error('Subscription not found');
+  const subscriptionToDelete = { id, ...itemSnap.data() } as SubscriptionItem;
 
-  await db.runTransaction(async (transaction) => {
-    const itemRef = db.collection(SUBSCRIPTION_COLLECTION).doc(id);
-    const itemSnap = await transaction.get(itemRef);
-    if (!itemSnap.exists) throw new Error('Subscription not found');
-    const subscriptionToDelete = { id, ...itemSnap.data() } as SubscriptionItem;
+  await itemRef.delete();
 
-    let oldBudgetItemsSnapshot: FirebaseFirestore.QuerySnapshot | null = null;
-    if (subscriptionToDelete.budgetCategoryId) {
-      oldBudgetItemsSnapshot = await db.collection(MONTHLY_BUDGET_ITEMS_COLLECTION)
-        .where('month', '==', currentMonth)
-        .where('categoryId', '==', subscriptionToDelete.budgetCategoryId)
-        .get();
-    }
-
-    transaction.delete(itemRef);
-    if (subscriptionToDelete.budgetCategoryId) {
-      await updateMonthlyBudget(transaction, null, oldBudgetItemsSnapshot, null, currentRate, subscriptionToDelete);
-    }
-  });
+  if (subscriptionToDelete.budgetCategoryId) {
+    await syncSubscriptionToMonthlyBudgets(null, subscriptionToDelete);
+  }
 }

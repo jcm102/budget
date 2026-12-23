@@ -269,19 +269,31 @@ export function SubscriptionForm({
     return buildTree(null);
   }, [budgetCategories]);
 
-  const renderCategoryOptions = (nodes: CategoryWithChildren[], level = 0): JSX.Element[] => {
-    let options: JSX.Element[] = [];
+  const renderCategoryOptions = (
+    nodes: CategoryWithChildren[],
+    level = 0,
+    options?: { disableParents?: boolean }
+  ): JSX.Element[] => {
+    let items: JSX.Element[] = [];
     nodes.forEach(node => {
-      options.push(
-        <SelectItem key={node.id} value={node.id} style={{ paddingLeft: `${1 + level * 1}rem` }}>
+      const isParentWithChildren = node.children.length > 0;
+      const shouldDisable = Boolean(options?.disableParents && isParentWithChildren);
+      items.push(
+        <SelectItem
+          key={node.id}
+          value={node.id}
+          disabled={shouldDisable}
+          style={{ paddingLeft: `${1 + level * 1}rem` }}
+        >
           {node.name}
+          {shouldDisable ? ' (pick a subcategory)' : ''}
         </SelectItem>
       );
-      if (node.children.length > 0) {
-        options = options.concat(renderCategoryOptions(node.children, level + 1));
+      if (isParentWithChildren) {
+        items = items.concat(renderCategoryOptions(node.children, level + 1, options));
       }
     });
-    return options;
+    return items;
   };
 
   useEffect(() => {
@@ -1054,7 +1066,7 @@ export function SubscriptionForm({
                           <SelectItem value="__create_new__" className="text-primary font-medium">
                             + Create new budget category...
                           </SelectItem>
-                          {renderCategoryOptions(categoryTree)}
+                          {renderCategoryOptions(categoryTree, 0, { disableParents: true })}
                         </SelectContent>
                       </Select>
 
@@ -1116,7 +1128,7 @@ export function SubscriptionForm({
                       )}
 
                       <FormDescription className="text-xs">
-                        When linked, active subscriptions sync their monthly CAD cost into that budget category.
+                        When linked (and not linked to a Sinking Fund), active subscriptions sync their monthly CAD cost and payment account into both the current and next month&apos;s budget.
                       </FormDescription>
                       <FormMessage />
                     </FormItem>
