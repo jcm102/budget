@@ -641,10 +641,17 @@ export async function syncWealthsimpleTransfer(targetMonth?: string): Promise<vo
       }
     });
 
-    // 2. Write / update the stable recurring transfer document
+    // 2. Write / update the stable recurring transfer document, or remove it if $0
     const STABLE_ID = 'wealthsimple-mastercard-transfer';
     const stableRef = db.collection('budget-items').doc(STABLE_ID);
     const stableSnap = await stableRef.get();
+
+    if (total <= 0) {
+      if (stableSnap.exists) {
+        await stableRef.delete();
+      }
+      return;
+    }
 
     if (stableSnap.exists) {
       await stableRef.update({

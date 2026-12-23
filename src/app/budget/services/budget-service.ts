@@ -560,8 +560,7 @@ export async function deleteBudgetItem(db: Firestore, id: string, deleteType?: '
 
     // --- Step 2: Prepare WRITES using a batch ---
     if (isRecurringInstance && deleteType === 'instance') {
-        const baseId = id.split('-')[0];
-        const timestamp = parseInt(id.split('-')[1], 10);
+        const timestamp = parseInt(idSuffix, 10);
         const instanceDate = new Date(timestamp);
         
         const baseItemRef = doc(db, BUDGET_COLLECTION, baseId);
@@ -579,7 +578,6 @@ export async function deleteBudgetItem(db: Firestore, id: string, deleteType?: '
         const newOverrideRef = doc(collection(db, BUDGET_COLLECTION));
         batch.set(newOverrideRef, overrideData);
     } else if (isRecurringInstance && (!deleteType || deleteType === 'pattern') && !isOverride) {
-        const baseId = id.split('-')[0];
         const baseRef = doc(db, BUDGET_COLLECTION, baseId);
         batch.delete(baseRef);
     } else if (itemToDeleteRef) {
