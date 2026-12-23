@@ -1,15 +1,528 @@
-
 rules_version = '2';
 
+// ===============================================================
+// Assumed Data Model & Security Architecture
+// ===============================================================
+//
+// Application: TaskTrack Budget (personal single-user budgeting Next.js app)
+// Authentication: Firebase Auth (Email/Password via signInWithEmailAndPassword;
+//                 no public self-signup UI).
+// Server Access:  Next.js Server Actions and API routes use firebase-admin,
+//                 which bypasses these Security Rules. All server-only
+//                 collections (including sensitive docs such as
+//                 settings/subscription-calendar-feed and backups) are
+//                 explicitly denied to client SDKs via the default-deny rule.
+//
+// NOTE (Single-User Assumption):
+//   Documents do not carry a per-user `uid` field because this is a single-user
+//   application with closed account registration. Any authenticated Firebase
+//   Auth user is treated as the owner. For additional defense-in-depth, you can
+//   pin `isAuthenticated()` to your specific UID or verified email address.
+//
+// ---------------------------------------------------------------
+// Client-Accessible Collections & Subcollections
+// ---------------------------------------------------------------
+//
+// 1. Collection: budget-categories
+//    Document ID: auto-ID (and legacy `_seeded` marker)
+//    Client Access: READ ONLY (writes handled via firebase-admin Server Actions)
+//    Fields: name (string), parentId (string|null), paymentMethod (string|null)
+//
+// 2. Collection: debts
+//    Document ID: auto-ID
+//    Client Access: READ ONLY (writes handled via firebase-admin Server Actions)
+//    Subcollection: debts/{debtId}/months/{monthId}
+//      Client Access: READ ONLY
+//    Subcollection: debts/{debtId}/adjustments/{adjustmentId}
+//      Client Access: DENIED (server-only)
+//
+// 3. Collection: transferees (accounts)
+//    Document ID: auto-ID
+//    Client Access: READ, UPDATE (`balance` field only; create/delete server-only)
+//    Fields:
+//      - balance: number (required on update, -100000000..100000000)
+//      - All other fields (name, type, linkedDebtId, isCalculated) are immutable
+//        to client SDK updates.
+//
+// 4. Collection: sinking-funds
+//    Document ID: auto-ID
+//    Client Access: READ, UPDATE (`amount` field only; create/delete server-only)
+//    Fields:
+//      - amount: number (required on update, -100000000..100000000; may go negative)
+//      - All other fields are immutable to client SDK updates.
+//
+// 5. Collection: sinking-fund-transactions
+//    Document ID: auto-ID
+//    Client Access: CREATE ONLY (append-only audit log entries written inside
+//                   client transaction mutations; reads/deletes are server-only)
+//    Fields:
+//      - fundId: string (required, 1..128 chars)
+//      - amount: number (required, 0..100000000)
+//      - type: string (required, 'deposit' | 'withdraw' | 'reset')
+//      - date: string (required, 1..64 chars, yyyy-MM-dd or ISO 8601)
+//      - notes: string (optional, 0..1000 chars)
+//      - transactionId: string (optional, 0..128 chars)
+//
+// 6. Collection: payees
+//    Document ID: auto-ID
+//    Client Access: READ, CREATE, DELETE (updates denied)
+//    Fields:
+//      - name: string (required, 1..200 chars)
+//      - createdAt: string (optional, 1..64 chars, ISO 8601)
+//
+// 7. Collection: transactions
+//    Document ID: auto-ID
+//    Client Access: READ, CREATE, UPDATE, DELETE
+//    Fields:
+//      - description: string (required, 0..500 chars)
+//      - payee: string|null (optional, 0..200 chars)
+//      - amount: number (required, -100000000..100000000)
+//      - date: string (required, 1..64 chars, yyyy-MM-dd or ISO 8601)
+//      - sourceAccountId: string|null (optional, 0..128 chars)
+//      - paidById: string|null (optional, 0..128 chars)
+//      - splits: list (required, 0..50 TransactionSplit maps)
+//      - notes: string|null (optional, 0..1000 chars; written by server actions)
+//
+// 8. Collection: monthly-budget-items
+//    Document ID: auto-ID
+//    Client Access: READ, CREATE, UPDATE, DELETE
+//    Fields:
+//      - categoryId: string (required on create, 1..128 chars; immutable once set)
+//      - month: string (required, YYYY-MM format)
+//      - budgeted: number (required, 0..100000000)
+//      - breakdown: list|null (optional, 0..200 BudgetSubItem maps)
+//      - name, description, category, amount: optional legacy/display fields
+//
+// 9. Collection: budget-items
+//    Document ID: auto-ID or stable ID (e.g. `sinking-funds-transfer`)
+//    Client Access: READ, CREATE, UPDATE, DELETE
+//    Fields:
+//      - type: string (required, 'Income' | 'Debt Payments' | 'Transfers' | 'Pre-Authorized Payments')
+//      - description: string (required, 0..500 chars; >= 1 char on create)
+//      - amount: number (required, 0..100000000)
+//      - date: string (required, 1..64 chars)
+//      - frequency: string (required, 'One-Time' | 'Weekly' | 'Bi-Weekly' | 'Monthly' | 'Monthly (Last Day)')
+//      - category, transferTo, transferFrom, destinationAccountId, originalId,
+//        completed, allocationType, allocationTargetId, allocationAmount,
+//        forNextMonth, isNextMonthView, budgetCategoryId, archived, deleted,
+//        isVirtual, splits, transactionId, scheduled, id: optional typed/bounded fields
+//
+// ---------------------------------------------------------------
+// Server-Only Collections (DENIED to Client SDK via Default Deny)
+// ---------------------------------------------------------------
+//   settings (incl. settings/subscription-calendar-feed), backups,
+//   subscriptions, autoship-items, accounts, account-ledger-items,
+//   goals, tasks, people, link-groups, payment-calendar,
+//   income-categories, sinking-fund-categories, expenses, honorariums,
+//   mileage-logs, work-expense-categories, debts/{debtId}/adjustments.
+//
+// ===============================================================
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Allow public read access, but only allow writes for authenticated users.
-    // This is a temporary measure to fix server-side rendering issues.
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if user owns the resource (for user-scoped paths if added later)
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verify UID hasn't been tampered with on create
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure uid field is not modified on update
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate document contains only allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate immutable fields were not modified on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate string length on a field of `data`
+    function validStringLength(data, field, minLen, maxLen) {
+      return data[field] is string &&
+        data[field].size() >= minLen &&
+        data[field].size() <= maxLen;
+    }
+
+    // Validate optional (non-null) string field
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        (data[field] is string &&
+         data[field].size() >= minLen &&
+         data[field].size() <= maxLen);
+    }
+
+    // Validate optional nullable string field
+    function isValidOptionalNullableString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string &&
+         data[field].size() >= minLen &&
+         data[field].size() <= maxLen);
+    }
+
+    // Validate optional nullable boolean field
+    function isValidOptionalBool(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        data[field] is bool;
+    }
+
+    // Validate bounded numeric field
+    function isValidNumberRange(data, field, minVal, maxVal) {
+      return data[field] is number &&
+        data[field] >= minVal &&
+        data[field] <= maxVal;
+    }
+
+    // Validate optional nullable bounded numeric field
+    function isValidOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is number &&
+         data[field] >= minVal &&
+         data[field] <= maxVal);
+    }
+
+    // Validate YYYY-MM month string format
+    function isValidYearMonth(monthStr) {
+      return monthStr is string && monthStr.matches('^\\d{4}-\\d{2}$');
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidTransactionSplit(split) {
+      return split is map &&
+        split.keys().hasOnly([
+          'id',
+          'type',
+          'amount',
+          'categoryId',
+          'budgetItemName',
+          'destinationAccountId',
+          'sinkingFundId'
+        ]) &&
+        split.keys().hasAll(['type', 'amount']) &&
+        isValidOptionalNullableString(split, 'id', 0, 128) &&
+        split.type is string && split.type in ['expense', 'transfer', 'income'] &&
+        isValidNumberRange(split, 'amount', -100000000, 100000000) &&
+        isValidOptionalNullableString(split, 'categoryId', 0, 128) &&
+        isValidOptionalNullableString(split, 'budgetItemName', 0, 300) &&
+        isValidOptionalNullableString(split, 'destinationAccountId', 0, 128) &&
+        isValidOptionalNullableString(split, 'sinkingFundId', 0, 128);
+    }
+
+    function isValidBudgetSubItem(item) {
+      return item is map &&
+        item.keys().hasOnly([
+          'name',
+          'amount',
+          'paymentMethod',
+          'recurring',
+          'defaultAmount',
+          'notes',
+          'debtId',
+          'isWorksheet',
+          'isOneTimeException'
+        ]) &&
+        item.keys().hasAll(['name', 'amount']) &&
+        validStringLength(item, 'name', 0, 300) &&
+        isValidNumberRange(item, 'amount', -100000000, 100000000) &&
+        isValidOptionalNullableString(item, 'paymentMethod', 0, 200) &&
+        isValidOptionalBool(item, 'recurring') &&
+        isValidOptionalNumber(item, 'defaultAmount', -100000000, 100000000) &&
+        isValidOptionalNullableString(item, 'notes', 0, 1000) &&
+        isValidOptionalNullableString(item, 'debtId', 0, 128) &&
+        isValidOptionalBool(item, 'isWorksheet') &&
+        isValidOptionalBool(item, 'isOneTimeException');
+    }
+
+    function isValidTransfereeBalanceUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['balance']) &&
+        isValidNumberRange(request.resource.data, 'balance', -100000000, 100000000);
+    }
+
+    function isValidSinkingFundAmountUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['amount']) &&
+        isValidNumberRange(request.resource.data, 'amount', -100000000, 100000000);
+    }
+
+    function isValidSinkingFundTransaction(data) {
+      return hasOnlyAllowedFields([
+          'fundId',
+          'amount',
+          'type',
+          'date',
+          'notes',
+          'transactionId'
+        ]) &&
+        hasRequiredFields(['fundId', 'amount', 'type', 'date']) &&
+        validStringLength(data, 'fundId', 1, 128) &&
+        isValidNumberRange(data, 'amount', 0, 100000000) &&
+        data.type is string && data.type in ['deposit', 'withdraw', 'reset'] &&
+        validStringLength(data, 'date', 1, 64) &&
+        isValidOptionalNullableString(data, 'notes', 0, 1000) &&
+        isValidOptionalNullableString(data, 'transactionId', 0, 128);
+    }
+
+    function isValidPayee(data) {
+      return hasOnlyAllowedFields(['name', 'createdAt']) &&
+        hasRequiredFields(['name']) &&
+        validStringLength(data, 'name', 1, 200) &&
+        isValidOptionalString(data, 'createdAt', 1, 64);
+    }
+
+    function isValidTransaction(data) {
+      return hasOnlyAllowedFields([
+          'description',
+          'payee',
+          'amount',
+          'date',
+          'sourceAccountId',
+          'paidById',
+          'splits',
+          'notes'
+        ]) &&
+        hasRequiredFields(['description', 'amount', 'date', 'splits']) &&
+        validStringLength(data, 'description', 0, 500) &&
+        isValidOptionalNullableString(data, 'payee', 0, 200) &&
+        isValidNumberRange(data, 'amount', -100000000, 100000000) &&
+        validStringLength(data, 'date', 1, 64) &&
+        isValidOptionalNullableString(data, 'sourceAccountId', 0, 128) &&
+        isValidOptionalNullableString(data, 'paidById', 0, 128) &&
+        isValidOptionalNullableString(data, 'notes', 0, 1000) &&
+        data.splits is list &&
+        data.splits.size() <= 50 &&
+        (data.splits.size() == 0 || isValidTransactionSplit(data.splits[0])) &&
+        (data.splits.size() <= 1 || isValidTransactionSplit(data.splits[data.splits.size() - 1]));
+    }
+
+    function isValidMonthlyBudgetItem(data) {
+      return hasOnlyAllowedFields([
+          'categoryId',
+          'month',
+          'budgeted',
+          'breakdown',
+          'name',
+          'description',
+          'category',
+          'amount'
+        ]) &&
+        hasRequiredFields(['month', 'budgeted']) &&
+        ('categoryId' in data || 'category' in data) &&
+        isValidOptionalString(data, 'categoryId', 1, 128) &&
+        isValidYearMonth(data.month) &&
+        isValidNumberRange(data, 'budgeted', 0, 100000000) &&
+        (
+          !('breakdown' in data) ||
+          data.breakdown == null ||
+          (
+            data.breakdown is list &&
+            data.breakdown.size() <= 200 &&
+            (data.breakdown.size() == 0 || isValidBudgetSubItem(data.breakdown[0])) &&
+            (data.breakdown.size() <= 1 || isValidBudgetSubItem(data.breakdown[data.breakdown.size() - 1]))
+          )
+        ) &&
+        isValidOptionalNullableString(data, 'name', 0, 300) &&
+        isValidOptionalNullableString(data, 'description', 0, 500) &&
+        isValidOptionalNullableString(data, 'category', 0, 200) &&
+        isValidOptionalNumber(data, 'amount', -100000000, 100000000);
+    }
+
+    function isValidBudgetItem(data) {
+      return hasOnlyAllowedFields([
+          'id',
+          'type',
+          'category',
+          'description',
+          'amount',
+          'date',
+          'frequency',
+          'transferTo',
+          'transferFrom',
+          'destinationAccountId',
+          'originalId',
+          'completed',
+          'allocationType',
+          'allocationTargetId',
+          'allocationAmount',
+          'forNextMonth',
+          'isNextMonthView',
+          'budgetCategoryId',
+          'archived',
+          'deleted',
+          'isVirtual',
+          'splits',
+          'transactionId',
+          'scheduled'
+        ]) &&
+        hasRequiredFields(['type', 'description', 'amount', 'date', 'frequency']) &&
+        isValidOptionalNullableString(data, 'id', 0, 200) &&
+        data.type is string && data.type in [
+          'Income',
+          'Debt Payments',
+          'Transfers',
+          'Pre-Authorized Payments'
+        ] &&
+        isValidOptionalNullableString(data, 'category', 0, 200) &&
+        validStringLength(data, 'description', 0, 500) &&
+        isValidNumberRange(data, 'amount', 0, 100000000) &&
+        validStringLength(data, 'date', 1, 64) &&
+        data.frequency is string && data.frequency in [
+          'One-Time',
+          'Weekly',
+          'Bi-Weekly',
+          'Monthly',
+          'Monthly (Last Day)'
+        ] &&
+        isValidOptionalNullableString(data, 'transferTo', 0, 200) &&
+        isValidOptionalNullableString(data, 'transferFrom', 0, 200) &&
+        isValidOptionalNullableString(data, 'destinationAccountId', 0, 128) &&
+        isValidOptionalNullableString(data, 'originalId', 0, 200) &&
+        isValidOptionalBool(data, 'completed') &&
+        (
+          !('allocationType' in data) ||
+          data.allocationType == null ||
+          (data.allocationType is string && data.allocationType in ['none', 'goal', 'debt'])
+        ) &&
+        isValidOptionalNullableString(data, 'allocationTargetId', 0, 128) &&
+        isValidOptionalNumber(data, 'allocationAmount', 0, 100000000) &&
+        isValidOptionalBool(data, 'forNextMonth') &&
+        isValidOptionalBool(data, 'isNextMonthView') &&
+        isValidOptionalNullableString(data, 'budgetCategoryId', 0, 128) &&
+        isValidOptionalBool(data, 'archived') &&
+        isValidOptionalBool(data, 'deleted') &&
+        isValidOptionalBool(data, 'isVirtual') &&
+        (
+          !('splits' in data) ||
+          data.splits == null ||
+          (
+            data.splits is list &&
+            data.splits.size() <= 50 &&
+            (data.splits.size() == 0 || isValidTransactionSplit(data.splits[0])) &&
+            (data.splits.size() <= 1 || isValidTransactionSplit(data.splits[data.splits.size() - 1]))
+          )
+        ) &&
+        isValidOptionalNullableString(data, 'transactionId', 0, 128) &&
+        isValidOptionalBool(data, 'scheduled');
+    }
+
+    // ===============================================================
+    // Collection Rules (Explicit Least-Privilege Allowlist)
+    // ===============================================================
+
+    // Budget Categories: client reads only (mutations via firebase-admin)
+    match /budget-categories/{categoryId} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+
+    // Debts & Monthly Snapshots: client reads only (mutations & adjustments via firebase-admin)
+    match /debts/{debtId} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+
+      match /months/{monthId} {
+        allow read: if isAuthenticated();
+        allow write: if false;
+      }
+    }
+
+    // Accounts (transferees): client reads + balance updates only (create/delete via firebase-admin)
+    match /transferees/{accountId} {
+      allow read: if isAuthenticated();
+      allow create, delete: if false;
+      allow update: if isAuthenticated() && isValidTransfereeBalanceUpdate();
+    }
+
+    // Sinking Funds: client reads + amount updates only (create/delete via firebase-admin)
+    match /sinking-funds/{fundId} {
+      allow read: if isAuthenticated();
+      allow create, delete: if false;
+      allow update: if isAuthenticated() && isValidSinkingFundAmountUpdate();
+    }
+
+    // Sinking Fund Transactions: client append-only audit logs (reads/deletes via firebase-admin)
+    match /sinking-fund-transactions/{txId} {
+      allow read, update, delete: if false;
+      allow create: if isAuthenticated() && isValidSinkingFundTransaction(request.resource.data);
+    }
+
+    // Payees: client reads, creates, and deletes (updates disallowed)
+    match /payees/{payeeId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidPayee(request.resource.data);
+      allow update: if false;
+      allow delete: if isAuthenticated();
+    }
+
+    // Transactions Ledger: full client CRUD with schema validation on create & update
+    match /transactions/{transactionId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidTransaction(request.resource.data);
+      allow update: if isAuthenticated() && isValidTransaction(request.resource.data);
+      allow delete: if isAuthenticated();
+    }
+
+    // Monthly Budget Items: full client CRUD with schema validation on create & update
+    match /monthly-budget-items/{itemId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() &&
+        'categoryId' in request.resource.data &&
+        isValidMonthlyBudgetItem(request.resource.data);
+      allow update: if isAuthenticated() &&
+        (!('categoryId' in resource.data) || request.resource.data.categoryId == resource.data.categoryId) &&
+        isValidMonthlyBudgetItem(request.resource.data);
+      allow delete: if isAuthenticated();
+    }
+
+    // Budget Overview Items (Income, PA Payments, Transfers, Debt Payments): full client CRUD
+    match /budget-items/{itemId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() &&
+        isValidBudgetItem(request.resource.data) &&
+        request.resource.data.description.size() >= 1;
+      allow update: if isAuthenticated() && isValidBudgetItem(request.resource.data);
+      allow delete: if isAuthenticated();
+    }
+
+    // ===============================================================
+    // Default Deny (All Server-Only Collections & Unknown Paths)
+    // ===============================================================
+    // Blocks client SDK access to settings (incl. subscription-calendar-feed),
+    // backups, subscriptions, autoship-items, accounts, account-ledger-items,
+    // goals, tasks, people, link-groups, payment-calendar, income-categories,
+    // sinking-fund-categories, expenses, honorariums, mileage-logs,
+    // work-expense-categories, debts/{debtId}/adjustments, and any other paths.
     match /{document=**} {
-      allow read: if true;
-      allow write: if request.auth != null;
+      allow read, write: if false;
     }
   }
 }
-

@@ -1,15 +1,67 @@
 /** @type {import('next').NextConfig} */
+const isProd = process.env.NODE_ENV === 'production';
+
+const contentSecurityPolicy = [
+  "default-src 'self'",
+  `script-src 'self' 'unsafe-inline'${isProd ? '' : " 'unsafe-eval'"}`,
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  `connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://tasktrack-budget.firebaseapp.com${isProd ? '' : ' ws: wss:'}`,
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "object-src 'none'",
+  ...(isProd ? ['upgrade-insecure-requests'] : []),
+].join('; ');
+
+const securityHeaders = [
+  {
+    key: 'Content-Security-Policy',
+    value: contentSecurityPolicy,
+  },
+  {
+    key: 'X-Frame-Options',
+    value: 'DENY',
+  },
+  {
+    key: 'X-Content-Type-Options',
+    value: 'nosniff',
+  },
+  {
+    key: 'Referrer-Policy',
+    value: 'strict-origin-when-cross-origin',
+  },
+  {
+    key: 'Permissions-Policy',
+    value: 'camera=(), microphone=(), geolocation=(), interest-cohort=()',
+  },
+  ...(isProd
+    ? [
+        {
+          key: 'Strict-Transport-Security',
+          value: 'max-age=31536000; includeSubDomains',
+        },
+      ]
+    : []),
+];
+
 const nextConfig = {
   output: 'standalone',
-  // 1. Allow the Cloud Workstation URL to perform cross-origin requests
+  poweredByHeader: false,
+  async headers() {
+    return [
+      {
+        source: '/:path*',
+        headers: securityHeaders,
+      },
+    ];
+  },
   experimental: {
     serverActions: {
-      allowedOrigins: [
-        '9000-firebase-studio-1754251559574.cluster-f4iwdviaqvc2ct6pgytzw4xqy4.cloudworkstations.dev',
-        '*.cloudworkstations.dev'
-      ],
+      allowedOrigins: ['budget.hueynet.ca'],
     },
-    // 2. Prevent Node-only AI libraries from being bundled for the browser
+    // Prevent Node-only AI libraries from being bundled for the browser
     serverComponentsExternalPackages: [
       'genkit',
       '@genkit-ai/ai',
