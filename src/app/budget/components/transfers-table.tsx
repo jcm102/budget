@@ -4,7 +4,7 @@
 
 import React, { useState, useMemo } from 'react';
 import { format, parse } from 'date-fns';
-import { Pencil, Trash2, PlusCircle, Repeat, ArrowUpDown, ChevronDown, ChevronRight, Split } from 'lucide-react';
+import { Pencil, Trash2, PlusCircle, Repeat, ArrowUpDown, ChevronDown, ChevronRight, Split, Send } from 'lucide-react';
 import type { BudgetItem, Category } from '@/types';
 import {
   Table,
@@ -259,7 +259,16 @@ export function TransfersTable({ month, onMutation }: { month: string, onMutatio
                             </div>
                         </TableCell>
                         <TableCell>{item.transferFrom}</TableCell>
-                        <TableCell>{item.transferTo}</TableCell>
+                        <TableCell>
+                          {item.transferTo && (item.transferTo.startsWith('E-Transfer:') || item.transferTo === 'E-Transfer (External)') ? (
+                            <Badge variant="outline" className="gap-1 font-normal text-xs whitespace-nowrap">
+                              <Send className="h-3 w-3 text-primary" />
+                              {item.transferTo}
+                            </Badge>
+                          ) : (
+                            item.transferTo
+                          )}
+                        </TableCell>
                         <TableCell>{format(parseDate(item.date), 'PPP')}</TableCell>
                         <TableCell>
                         {item.frequency !== 'One-Time' ? (

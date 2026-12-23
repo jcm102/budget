@@ -43,7 +43,7 @@ import { useDebt } from '@/app/debt/hooks/use-debt';
 import * as GoalService from '@/services/goal-service';
 import * as DebtService from '@/app/debt/services/debt-service';
 import { useToast } from '@/hooks/use-toast';
-import { Loader2, PlusCircle, Trash2, ChevronsUpDown, RefreshCw, Calculator } from 'lucide-react';
+import { Loader2, PlusCircle, Trash2, ChevronsUpDown, RefreshCw, Calculator, Send } from 'lucide-react';
 import { Label } from '@/components/ui/label';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Switch } from '@/components/ui/switch';
@@ -61,6 +61,27 @@ type FlatSplitCategoryOption = {
   subItemName?: string;
   budgetedAmount: number;
 };
+
+const EXTERNAL_ETRANSFER_VALUE = '__external_etransfer__';
+const EXTERNAL_ETRANSFER_PREFIX = 'E-Transfer: ';
+const EXTERNAL_ETRANSFER_FALLBACK = 'E-Transfer (External)';
+
+function isExternalTransferDestination(transferTo?: string | null): boolean {
+  if (!transferTo) return false;
+  return (
+    transferTo.startsWith(EXTERNAL_ETRANSFER_PREFIX) ||
+    transferTo === EXTERNAL_ETRANSFER_FALLBACK
+  );
+}
+
+function extractExternalRecipient(transferTo?: string | null): string {
+  if (!transferTo) return '';
+  if (transferTo.startsWith(EXTERNAL_ETRANSFER_PREFIX)) {
+    return transferTo.slice(EXTERNAL_ETRANSFER_PREFIX.length).trim();
+  }
+  if (transferTo === EXTERNAL_ETRANSFER_FALLBACK) return '';
+  return '';
+}
 
 const formatCurrency = (value: number) =>
   new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(value);
@@ -340,6 +361,8 @@ export function BudgetForm({
   const [split, setSplit] = useState({ savings: 0, charity: 0, fun: 0 });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [pendingUpdate, setPendingUpdate] = useState<any | null>(null);
+  const [isExternalDest, setIsExternalDest] = useState(false);
+  const [externalRecipient, setExternalRecipient] = useState('');
   const { toast } = useToast();
   
   const form = useForm<z.infer<typeof formSchema>>({
@@ -405,6 +428,9 @@ export function BudgetForm({
   useEffect(() => {
     if (open) {
       if (editingItem) {
+        const external = isExternalTransferDestination(editingItem.transferTo);
+        setIsExternalDest(external);
+        setExternalRecipient(external ? extractExternalRecipient(editingItem.transferTo) : '');
         form.reset({
           description: editingItem.description,
           category: editingItem.category || (editingItem.type === 'Income' ? '' : 'N/A'),
@@ -423,6 +449,8 @@ export function BudgetForm({
           splits: editingItem.splits || [],
         });
       } else {
+        setIsExternalDest(false);
+        setExternalRecipient('');
         form.reset({
           description: '',
           category: defaultType === 'Income' ? '' : 'N/A',
@@ -896,15 +924,39 @@ export function BudgetForm({
                           />
                           <FormField control={form.control} name="transferTo" render={({ field }) => (
                               <FormItem>
-                              <FormLabel>Destination Account</FormLabel>
-                              <Select onValueChange={field.onChange} defaultValue={field.value} value={field.value}>
+                              <FormLabel>Destination</FormLabel>
+                              <Select
+                                value={isExternalDest ? EXTERNAL_ETRANSFER_VALUE : (field.value || '')}
+                                onValueChange={(val) => {
+                                  if (val === EXTERNAL_ETRANSFER_VALUE) {
+                                    setIsExternalDest(true);
+                                    const formatted = externalRecipient.trim()
+                                      ? `${EXTERNAL_ETRANSFER_PREFIX}${externalRecipient.trim()}`
+                                      : EXTERNAL_ETRANSFER_FALLBACK;
+                                    field.onChange(formatted);
+                                  } else {
+                                    setIsExternalDest(false);
+                                    setExternalRecipient('');
+                                    field.onChange(val);
+                                  }
+                                }}
+                              >
                                   <FormControl>
-                                      <SelectTrigger><SelectValue placeholder="Select a destination" /></SelectTrigger>
+                                      <SelectTrigger><SelectValue placeholder="Select account or E-Transfer" /></SelectTrigger>
                                   </FormControl>
                                   <SelectContent>
-                                      {transferees.map(t => (
-                                      <SelectItem key={t.id} value={t.name}>{t.name}</SelectItem>
-                                      ))}
+                                      <SelectGroup>
+                                        <SelectLabel className="text-[10px] font-bold text-primary px-2 py-1">External Payment</SelectLabel>
+                                        <SelectItem value={EXTERNAL_ETRANSFER_VALUE}>
+                                          E-Transfer (External Recipient)
+                                        </SelectItem>
+                                      </SelectGroup>
+                                      <SelectGroup>
+                                        <SelectLabel className="text-[10px] font-bold text-muted-foreground px-2 py-1">My Accounts</SelectLabel>
+                                        {transferees.map(t => (
+                                        <SelectItem key={t.id} value={t.name}>{t.name}</SelectItem>
+                                        ))}
+                                      </SelectGroup>
                                   </SelectContent>
                                   </Select>
                               <FormMessage />
@@ -912,6 +964,35 @@ export function BudgetForm({
                           )}
                           />
                         </div>
+
+                        {isExternalDest && (
+                          <div className="rounded-lg border bg-secondary/25 p-3 space-y-1.5">
+                            <Label htmlFor="external-recipient" className="text-xs font-medium flex items-center gap-1.5">
+                              <Send className="h-3.5 w-3.5 text-primary" />
+                              E-Transfer Recipient (no account balance tracked)
+                            </Label>
+                            <Input
+                              id="external-recipient"
+                              className="h-8 text-xs bg-background"
+                              placeholder="e.g., Eric"
+                              value={externalRecipient}
+                              onChange={(e) => {
+                                const next = e.target.value;
+                                setExternalRecipient(next);
+                                form.setValue(
+                                  'transferTo',
+                                  next.trim()
+                                    ? `${EXTERNAL_ETRANSFER_PREFIX}${next.trim()}`
+                                    : EXTERNAL_ETRANSFER_FALLBACK,
+                                  { shouldValidate: true }
+                                );
+                              }}
+                            />
+                            <p className="text-[11px] text-muted-foreground">
+                              Treats this like an outgoing bill payment from your Source Account — no destination balance is tallied.
+                            </p>
+                          </div>
+                        )}
 
                         <Separator className="my-4" />
                         

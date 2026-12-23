@@ -191,6 +191,14 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
             if (!snap.empty) sourceAccountId = snap.docs[0].id;
           }
 
+          const isExternalEtransfer = Boolean(
+            item.transferTo &&
+            (item.transferTo.startsWith('E-Transfer:') || item.transferTo === 'E-Transfer (External)')
+          );
+          const externalPayee = isExternalEtransfer && item.transferTo?.startsWith('E-Transfer:')
+            ? item.transferTo.slice('E-Transfer:'.length).trim()
+            : undefined;
+
           let txSplits: any[] = [];
           if (item.splits && item.splits.length > 0) {
             txSplits = item.splits.map(s => ({
@@ -201,6 +209,14 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
               budgetItemName: s.budgetItemName || undefined,
               destinationAccountId: s.destinationAccountId || undefined
             }));
+          } else if (isExternalEtransfer) {
+            txSplits = [{
+              id: generateUUID(),
+              type: 'expense',
+              amount: item.amount,
+              categoryId: item.budgetCategoryId || undefined,
+              budgetItemName: item.description,
+            }];
           } else {
             let destAccountId = '';
             if (item.transferTo) {
@@ -218,6 +234,7 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
 
           const txData = {
             description: item.description,
+            ...(externalPayee ? { payee: externalPayee } : {}),
             amount: item.amount,
             date: item.date,
             sourceAccountId: sourceAccountId || undefined,
