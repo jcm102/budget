@@ -60,8 +60,8 @@ rules_version = '2';
 //      - amount: number (required, 0..100000000)
 //      - type: string (required, 'deposit' | 'withdraw' | 'reset')
 //      - date: string (required, 1..64 chars, yyyy-MM-dd or ISO 8601)
-//      - notes: string (optional, 0..1000 chars)
-//      - transactionId: string (optional, 0..128 chars)
+//      - notes: string|null (optional, 0..1000 chars)
+//      - transactionId: string|null (optional, 0..128 chars)
 //
 // 6. Collection: payees
 //    Document ID: auto-ID
@@ -125,94 +125,13 @@ service cloud.firestore {
     // ===============================================================
     // Helper Functions
     // ===============================================================
+    // Note: Per-field type/range checks are intentionally inlined inside
+    // domain validators below to stay well under Firestore Security Rules'
+    // per-request function-call and expression-evaluation limits.
 
     // Check if the user is authenticated
     function isAuthenticated() {
       return request.auth != null;
-    }
-
-    // Check if user owns the resource (for user-scoped paths if added later)
-    function isOwner(userId) {
-      return isAuthenticated() && request.auth.uid == userId;
-    }
-
-    // Verify UID hasn't been tampered with on create
-    function uidUnchanged() {
-      return !('uid' in request.resource.data) ||
-        request.resource.data.uid == request.auth.uid;
-    }
-
-    // Ensure uid field is not modified on update
-    function uidNotModified() {
-      return !('uid' in request.resource.data) ||
-        request.resource.data.uid == resource.data.uid;
-    }
-
-    // Validate required fields exist
-    function hasRequiredFields(fields) {
-      return request.resource.data.keys().hasAll(fields);
-    }
-
-    // Validate document contains only allowed fields
-    function hasOnlyAllowedFields(fields) {
-      return request.resource.data.keys().hasOnly(fields);
-    }
-
-    // Validate immutable fields were not modified on update
-    function areImmutableFieldsUnchanged(fields) {
-      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
-    }
-
-    // Validate string length on a field of `data`
-    function validStringLength(data, field, minLen, maxLen) {
-      return data[field] is string &&
-        data[field].size() >= minLen &&
-        data[field].size() <= maxLen;
-    }
-
-    // Validate optional (non-null) string field
-    function isValidOptionalString(data, field, minLen, maxLen) {
-      return !(field in data) ||
-        (data[field] is string &&
-         data[field].size() >= minLen &&
-         data[field].size() <= maxLen);
-    }
-
-    // Validate optional nullable string field
-    function isValidOptionalNullableString(data, field, minLen, maxLen) {
-      return !(field in data) ||
-        data[field] == null ||
-        (data[field] is string &&
-         data[field].size() >= minLen &&
-         data[field].size() <= maxLen);
-    }
-
-    // Validate optional nullable boolean field
-    function isValidOptionalBool(data, field) {
-      return !(field in data) ||
-        data[field] == null ||
-        data[field] is bool;
-    }
-
-    // Validate bounded numeric field
-    function isValidNumberRange(data, field, minVal, maxVal) {
-      return data[field] is number &&
-        data[field] >= minVal &&
-        data[field] <= maxVal;
-    }
-
-    // Validate optional nullable bounded numeric field
-    function isValidOptionalNumber(data, field, minVal, maxVal) {
-      return !(field in data) ||
-        data[field] == null ||
-        (data[field] is number &&
-         data[field] >= minVal &&
-         data[field] <= maxVal);
-    }
-
-    // Validate YYYY-MM month string format
-    function isValidYearMonth(monthStr) {
-      return monthStr is string && monthStr.matches('^\\d{4}-\\d{2}$');
     }
 
     // ===============================================================
@@ -231,13 +150,13 @@ service cloud.firestore {
           'sinkingFundId'
         ]) &&
         split.keys().hasAll(['type', 'amount']) &&
-        isValidOptionalNullableString(split, 'id', 0, 128) &&
+        (!('id' in split) || split.id == null || (split.id is string && split.id.size() <= 128)) &&
         split.type is string && split.type in ['expense', 'transfer', 'income'] &&
-        isValidNumberRange(split, 'amount', -100000000, 100000000) &&
-        isValidOptionalNullableString(split, 'categoryId', 0, 128) &&
-        isValidOptionalNullableString(split, 'budgetItemName', 0, 300) &&
-        isValidOptionalNullableString(split, 'destinationAccountId', 0, 128) &&
-        isValidOptionalNullableString(split, 'sinkingFundId', 0, 128);
+        split.amount is number && split.amount >= -100000000 && split.amount <= 100000000 &&
+        (!('categoryId' in split) || split.categoryId == null || (split.categoryId is string && split.categoryId.size() <= 128)) &&
+        (!('budgetItemName' in split) || split.budgetItemName == null || (split.budgetItemName is string && split.budgetItemName.size() <= 300)) &&
+        (!('destinationAccountId' in split) || split.destinationAccountId == null || (split.destinationAccountId is string && split.destinationAccountId.size() <= 128)) &&
+        (!('sinkingFundId' in split) || split.sinkingFundId == null || (split.sinkingFundId is string && split.sinkingFundId.size() <= 128));
     }
 
     function isValidBudgetSubItem(item) {
@@ -255,30 +174,34 @@ service cloud.firestore {
           'isOneTimeException'
         ]) &&
         item.keys().hasAll(['name', 'amount']) &&
-        validStringLength(item, 'name', 0, 300) &&
-        isValidNumberRange(item, 'amount', -100000000, 100000000) &&
-        isValidOptionalNullableString(item, 'paymentMethod', 0, 200) &&
-        isValidOptionalNullableString(item, 'paymentDate', 0, 64) &&
-        isValidOptionalBool(item, 'recurring') &&
-        isValidOptionalNumber(item, 'defaultAmount', -100000000, 100000000) &&
-        isValidOptionalNullableString(item, 'notes', 0, 1000) &&
-        isValidOptionalNullableString(item, 'debtId', 0, 128) &&
-        isValidOptionalBool(item, 'isWorksheet') &&
-        isValidOptionalBool(item, 'isOneTimeException');
+        item.name is string && item.name.size() <= 300 &&
+        item.amount is number && item.amount >= -100000000 && item.amount <= 100000000 &&
+        (!('paymentMethod' in item) || item.paymentMethod == null || (item.paymentMethod is string && item.paymentMethod.size() <= 200)) &&
+        (!('paymentDate' in item) || item.paymentDate == null || (item.paymentDate is string && item.paymentDate.size() <= 64)) &&
+        (!('recurring' in item) || item.recurring == null || item.recurring is bool) &&
+        (!('defaultAmount' in item) || item.defaultAmount == null || (item.defaultAmount is number && item.defaultAmount >= -100000000 && item.defaultAmount <= 100000000)) &&
+        (!('notes' in item) || item.notes == null || (item.notes is string && item.notes.size() <= 1000)) &&
+        (!('debtId' in item) || item.debtId == null || (item.debtId is string && item.debtId.size() <= 128)) &&
+        (!('isWorksheet' in item) || item.isWorksheet == null || item.isWorksheet is bool) &&
+        (!('isOneTimeException' in item) || item.isOneTimeException == null || item.isOneTimeException is bool);
     }
 
     function isValidTransfereeBalanceUpdate() {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['balance']) &&
-        isValidNumberRange(request.resource.data, 'balance', -100000000, 100000000);
+        request.resource.data.balance is number &&
+        request.resource.data.balance >= -100000000 &&
+        request.resource.data.balance <= 100000000;
     }
 
     function isValidSinkingFundAmountUpdate() {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['amount']) &&
-        isValidNumberRange(request.resource.data, 'amount', -100000000, 100000000);
+        request.resource.data.amount is number &&
+        request.resource.data.amount >= -100000000 &&
+        request.resource.data.amount <= 100000000;
     }
 
     function isValidSinkingFundTransaction(data) {
-      return hasOnlyAllowedFields([
+      return data.keys().hasOnly([
           'fundId',
           'amount',
           'type',
@@ -286,24 +209,24 @@ service cloud.firestore {
           'notes',
           'transactionId'
         ]) &&
-        hasRequiredFields(['fundId', 'amount', 'type', 'date']) &&
-        validStringLength(data, 'fundId', 1, 128) &&
-        isValidNumberRange(data, 'amount', 0, 100000000) &&
+        data.keys().hasAll(['fundId', 'amount', 'type', 'date']) &&
+        data.fundId is string && data.fundId.size() >= 1 && data.fundId.size() <= 128 &&
+        data.amount is number && data.amount >= 0 && data.amount <= 100000000 &&
         data.type is string && data.type in ['deposit', 'withdraw', 'reset'] &&
-        validStringLength(data, 'date', 1, 64) &&
-        isValidOptionalNullableString(data, 'notes', 0, 1000) &&
-        isValidOptionalNullableString(data, 'transactionId', 0, 128);
+        data.date is string && data.date.size() >= 1 && data.date.size() <= 64 &&
+        (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 1000)) &&
+        (!('transactionId' in data) || data.transactionId == null || (data.transactionId is string && data.transactionId.size() <= 128));
     }
 
     function isValidPayee(data) {
-      return hasOnlyAllowedFields(['name', 'createdAt']) &&
-        hasRequiredFields(['name']) &&
-        validStringLength(data, 'name', 1, 200) &&
-        isValidOptionalString(data, 'createdAt', 1, 64);
+      return data.keys().hasOnly(['name', 'createdAt']) &&
+        data.keys().hasAll(['name']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64));
     }
 
     function isValidTransaction(data) {
-      return hasOnlyAllowedFields([
+      return data.keys().hasOnly([
           'description',
           'payee',
           'amount',
@@ -313,14 +236,14 @@ service cloud.firestore {
           'splits',
           'notes'
         ]) &&
-        hasRequiredFields(['description', 'amount', 'date', 'splits']) &&
-        validStringLength(data, 'description', 0, 500) &&
-        isValidOptionalNullableString(data, 'payee', 0, 200) &&
-        isValidNumberRange(data, 'amount', -100000000, 100000000) &&
-        validStringLength(data, 'date', 1, 64) &&
-        isValidOptionalNullableString(data, 'sourceAccountId', 0, 128) &&
-        isValidOptionalNullableString(data, 'paidById', 0, 128) &&
-        isValidOptionalNullableString(data, 'notes', 0, 1000) &&
+        data.keys().hasAll(['description', 'amount', 'date', 'splits']) &&
+        data.description is string && data.description.size() <= 500 &&
+        (!('payee' in data) || data.payee == null || (data.payee is string && data.payee.size() <= 200)) &&
+        data.amount is number && data.amount >= -100000000 && data.amount <= 100000000 &&
+        data.date is string && data.date.size() >= 1 && data.date.size() <= 64 &&
+        (!('sourceAccountId' in data) || data.sourceAccountId == null || (data.sourceAccountId is string && data.sourceAccountId.size() <= 128)) &&
+        (!('paidById' in data) || data.paidById == null || (data.paidById is string && data.paidById.size() <= 128)) &&
+        (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 1000)) &&
         data.splits is list &&
         data.splits.size() <= 50 &&
         (data.splits.size() == 0 || isValidTransactionSplit(data.splits[0])) &&
@@ -328,7 +251,7 @@ service cloud.firestore {
     }
 
     function isValidMonthlyBudgetItem(data) {
-      return hasOnlyAllowedFields([
+      return data.keys().hasOnly([
           'categoryId',
           'month',
           'budgeted',
@@ -338,11 +261,11 @@ service cloud.firestore {
           'category',
           'amount'
         ]) &&
-        hasRequiredFields(['month', 'budgeted']) &&
+        data.keys().hasAll(['month', 'budgeted']) &&
         ('categoryId' in data || 'category' in data) &&
-        isValidOptionalString(data, 'categoryId', 1, 128) &&
-        isValidYearMonth(data.month) &&
-        isValidNumberRange(data, 'budgeted', 0, 100000000) &&
+        (!('categoryId' in data) || (data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 128)) &&
+        data.month is string && data.month.matches('^\\d{4}-\\d{2}$') &&
+        data.budgeted is number && data.budgeted >= 0 && data.budgeted <= 100000000 &&
         (
           !('breakdown' in data) ||
           data.breakdown == null ||
@@ -353,14 +276,14 @@ service cloud.firestore {
             (data.breakdown.size() <= 1 || isValidBudgetSubItem(data.breakdown[data.breakdown.size() - 1]))
           )
         ) &&
-        isValidOptionalNullableString(data, 'name', 0, 300) &&
-        isValidOptionalNullableString(data, 'description', 0, 500) &&
-        isValidOptionalNullableString(data, 'category', 0, 200) &&
-        isValidOptionalNumber(data, 'amount', -100000000, 100000000);
+        (!('name' in data) || data.name == null || (data.name is string && data.name.size() <= 300)) &&
+        (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 500)) &&
+        (!('category' in data) || data.category == null || (data.category is string && data.category.size() <= 200)) &&
+        (!('amount' in data) || data.amount == null || (data.amount is number && data.amount >= -100000000 && data.amount <= 100000000));
     }
 
     function isValidBudgetItem(data) {
-      return hasOnlyAllowedFields([
+      return data.keys().hasOnly([
           'id',
           'type',
           'category',
@@ -386,18 +309,18 @@ service cloud.firestore {
           'transactionId',
           'scheduled'
         ]) &&
-        hasRequiredFields(['type', 'description', 'amount', 'date', 'frequency']) &&
-        isValidOptionalNullableString(data, 'id', 0, 200) &&
+        data.keys().hasAll(['type', 'description', 'amount', 'date', 'frequency']) &&
+        (!('id' in data) || data.id == null || (data.id is string && data.id.size() <= 200)) &&
         data.type is string && data.type in [
           'Income',
           'Debt Payments',
           'Transfers',
           'Pre-Authorized Payments'
         ] &&
-        isValidOptionalNullableString(data, 'category', 0, 200) &&
-        validStringLength(data, 'description', 0, 500) &&
-        isValidNumberRange(data, 'amount', 0, 100000000) &&
-        validStringLength(data, 'date', 1, 64) &&
+        (!('category' in data) || data.category == null || (data.category is string && data.category.size() <= 200)) &&
+        data.description is string && data.description.size() <= 500 &&
+        data.amount is number && data.amount >= 0 && data.amount <= 100000000 &&
+        data.date is string && data.date.size() >= 1 && data.date.size() <= 64 &&
         data.frequency is string && data.frequency in [
           'One-Time',
           'Weekly',
@@ -405,24 +328,24 @@ service cloud.firestore {
           'Monthly',
           'Monthly (Last Day)'
         ] &&
-        isValidOptionalNullableString(data, 'transferTo', 0, 200) &&
-        isValidOptionalNullableString(data, 'transferFrom', 0, 200) &&
-        isValidOptionalNullableString(data, 'destinationAccountId', 0, 128) &&
-        isValidOptionalNullableString(data, 'originalId', 0, 200) &&
-        isValidOptionalBool(data, 'completed') &&
+        (!('transferTo' in data) || data.transferTo == null || (data.transferTo is string && data.transferTo.size() <= 200)) &&
+        (!('transferFrom' in data) || data.transferFrom == null || (data.transferFrom is string && data.transferFrom.size() <= 200)) &&
+        (!('destinationAccountId' in data) || data.destinationAccountId == null || (data.destinationAccountId is string && data.destinationAccountId.size() <= 128)) &&
+        (!('originalId' in data) || data.originalId == null || (data.originalId is string && data.originalId.size() <= 200)) &&
+        (!('completed' in data) || data.completed == null || data.completed is bool) &&
         (
           !('allocationType' in data) ||
           data.allocationType == null ||
           (data.allocationType is string && data.allocationType in ['none', 'goal', 'debt'])
         ) &&
-        isValidOptionalNullableString(data, 'allocationTargetId', 0, 128) &&
-        isValidOptionalNumber(data, 'allocationAmount', 0, 100000000) &&
-        isValidOptionalBool(data, 'forNextMonth') &&
-        isValidOptionalBool(data, 'isNextMonthView') &&
-        isValidOptionalNullableString(data, 'budgetCategoryId', 0, 128) &&
-        isValidOptionalBool(data, 'archived') &&
-        isValidOptionalBool(data, 'deleted') &&
-        isValidOptionalBool(data, 'isVirtual') &&
+        (!('allocationTargetId' in data) || data.allocationTargetId == null || (data.allocationTargetId is string && data.allocationTargetId.size() <= 128)) &&
+        (!('allocationAmount' in data) || data.allocationAmount == null || (data.allocationAmount is number && data.allocationAmount >= 0 && data.allocationAmount <= 100000000)) &&
+        (!('forNextMonth' in data) || data.forNextMonth == null || data.forNextMonth is bool) &&
+        (!('isNextMonthView' in data) || data.isNextMonthView == null || data.isNextMonthView is bool) &&
+        (!('budgetCategoryId' in data) || data.budgetCategoryId == null || (data.budgetCategoryId is string && data.budgetCategoryId.size() <= 128)) &&
+        (!('archived' in data) || data.archived == null || data.archived is bool) &&
+        (!('deleted' in data) || data.deleted == null || data.deleted is bool) &&
+        (!('isVirtual' in data) || data.isVirtual == null || data.isVirtual is bool) &&
         (
           !('splits' in data) ||
           data.splits == null ||
@@ -433,8 +356,8 @@ service cloud.firestore {
             (data.splits.size() <= 1 || isValidTransactionSplit(data.splits[data.splits.size() - 1]))
           )
         ) &&
-        isValidOptionalNullableString(data, 'transactionId', 0, 128) &&
-        isValidOptionalBool(data, 'scheduled');
+        (!('transactionId' in data) || data.transactionId == null || (data.transactionId is string && data.transactionId.size() <= 128)) &&
+        (!('scheduled' in data) || data.scheduled == null || data.scheduled is bool);
     }
 
     // ===============================================================

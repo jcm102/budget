@@ -690,16 +690,16 @@ export function BudgetForm({
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
+      <DialogContent className="sm:max-w-lg max-h-[90vh] flex flex-col overflow-hidden">
+        <DialogHeader className="shrink-0">
           <DialogTitle>{editingItem ? 'Edit Item' : 'Add New Item'}</DialogTitle>
           <DialogDescription>
             {editingItem ? 'Update the details for your budget item.' : 'Fill in the details for your new budget item.'}
           </DialogDescription>
         </DialogHeader>
         <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
-            <div className="max-h-[65vh] overflow-y-auto pr-2">
+          <form onSubmit={form.handleSubmit(onSubmit)} className="flex flex-col flex-1 min-h-0 gap-4 overflow-hidden">
+            <div className="flex-1 min-h-0 overflow-y-auto pr-2">
                 <div className="space-y-4">
                     <FormField control={form.control} name="type" render={({ field }) => (
                         <FormItem>
@@ -1236,7 +1236,7 @@ export function BudgetForm({
                     />
                 </div>
             </div>
-            <DialogFooter>
+            <DialogFooter className="shrink-0 pt-2 border-t">
               <Button type="submit" disabled={isSubmitting}>
                 {isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 {editingItem ? 'Save Changes' : 'Add Item'}
