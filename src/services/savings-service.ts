@@ -612,64 +612,11 @@ export async function getSinkingFundTransactions(fundId: string): Promise<Sinkin
 }
 
 // ---------------------------------------------------------------------------
-// Sync Wealthsimple Mastercard Transfer
+// Sync Wealthsimple Mastercard Transfer (Disabled)
 // ---------------------------------------------------------------------------
-// Sums all monthly-budget-item breakdown sub-items where paymentMethod is
-// 'Wealthsimple Mastercard' for the given month and writes the total to a
-// single stable budget-items document that the budget engine picks up as a
-// recurring Monthly transfer.
-export async function syncWealthsimpleTransfer(targetMonth?: string): Promise<void> {
-  try {
-    const today = new Date();
-    const month = targetMonth ?? format(today, 'yyyy-MM');
-    const transferDate = `${month}-01`; // first of the month
-
-    // 1. Aggregate the total across all monthly-budget-items breakdown entries
-    const itemsSnap = await db.collection('monthly-budget-items')
-      .where('month', '==', month)
-      .get();
-
-    let total = 0;
-    itemsSnap.forEach(docSnap => {
-      const data = docSnap.data() as any;
-      if (Array.isArray(data.breakdown)) {
-        data.breakdown.forEach((sub: any) => {
-          if (sub.paymentMethod === 'Wealthsimple Mastercard' && typeof sub.amount === 'number') {
-            total += sub.amount;
-          }
-        });
-      }
-    });
-
-    // 2. Write / update the stable recurring transfer document, or remove it if $0
-    const STABLE_ID = 'wealthsimple-mastercard-transfer';
-    const stableRef = db.collection('budget-items').doc(STABLE_ID);
-    const stableSnap = await stableRef.get();
-
-    if (total <= 0) {
-      if (stableSnap.exists) {
-        await stableRef.delete();
-      }
-      return;
-    }
-
-    if (stableSnap.exists) {
-      await stableRef.update({
-        amount: total,
-        date: transferDate,
-      });
-    } else {
-      await stableRef.set({
-        type: 'Transfers',
-        description: 'Wealthsimple Mastercard',
-        amount: total,
-        date: transferDate,
-        frequency: 'Monthly',
-        completed: false,
-        scheduled: false,
-      });
-    }
-  } catch (error) {
-    console.error('Error syncing Wealthsimple Mastercard transfer:', error);
-  }
+// Retained as a no-op export for backwards compatibility with callers;
+// automatic creation of the legacy 'Wealthsimple Mastercard' transfer has been
+// permanently disabled.
+export async function syncWealthsimpleTransfer(_targetMonth?: string): Promise<void> {
+  return;
 }
