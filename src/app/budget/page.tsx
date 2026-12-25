@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
-import { RefreshCw, Printer, Banknote, Wallet, Clock, ArrowRightLeft, ChevronLeft, ChevronRight, SlidersHorizontal, CreditCard } from 'lucide-react';
+import { RefreshCw, Printer, Banknote, Wallet, Clock, ArrowRightLeft, ChevronLeft, ChevronRight, SlidersHorizontal, CreditCard, PiggyBank } from 'lucide-react';
 import { useBudget } from '@/app/budget/hooks/use-budget';
 import { useState, useMemo, useEffect, useCallback } from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -21,8 +21,12 @@ import { useDebt } from '@/app/debt/hooks/use-debt';
 import { useMonthlyBudget } from '@/app/monthly-budget/hooks/use-monthly-budget';
 import { useTransactions } from '@/app/monthly-budget/hooks/use-transactions';
 import { useToast } from '@/hooks/use-toast';
+import { useExchangeRate } from '@/hooks/use-exchange-rate';
+import { calculateMonthlyAmount, getExchangeRateForItem } from '@/app/savings/hooks/use-savings';
 import * as SettingsService from '@/services/settings-service';
 import * as DebtService from '@/app/debt/services/debt-service';
+import * as SavingsService from '@/services/savings-service';
+import type { SavingsItem } from '@/types';
 import { cn } from '@/lib/utils';
 
 const formatCurrency = (amount: number) => {
@@ -36,6 +40,10 @@ const isWsPapClearingAccount = (name?: string | null) => {
 
 const isWsSpendingAccount = (name?: string | null) => {
   return (name || '').trim().toLowerCase() === 'wealthsimple spending';
+};
+
+const isWsSinkingFundsAccount = (name?: string | null) => {
+  return (name || '').trim().toLowerCase() === 'wealthsimple sinking funds';
 };
 
 export default function BudgetPage() {
@@ -60,6 +68,9 @@ export default function BudgetPage() {
   const [isLoadingKeyAccounts, setIsLoadingKeyAccounts] = useState(true);
   const [isCustomizeOpen, setIsCustomizeOpen] = useState(false);
   const [availableDebtBudget, setAvailableDebtBudget] = useState<number>(0);
+  const [savingsItems, setSavingsItems] = useState<SavingsItem[]>([]);
+  const [isLoadingSavings, setIsLoadingSavings] = useState(true);
+  const { exchangeRate } = useExchangeRate();
 
   const loadDebtPlanBudget = useCallback(async () => {
     try {
@@ -70,9 +81,22 @@ export default function BudgetPage() {
     }
   }, []);
 
+  const loadSavingsItems = useCallback(async () => {
+    try {
+      setIsLoadingSavings(true);
+      const items = await SavingsService.getSavingsItems('all');
+      setSavingsItems(items);
+    } catch (error) {
+      console.error('Failed to load sinking funds:', error);
+    } finally {
+      setIsLoadingSavings(false);
+    }
+  }, []);
+
   useEffect(() => {
     loadDebtPlanBudget();
-  }, [loadDebtPlanBudget]);
+    loadSavingsItems();
+  }, [loadDebtPlanBudget, loadSavingsItems]);
 
   useEffect(() => {
     let active = true;
@@ -180,7 +204,8 @@ export default function BudgetPage() {
     fetchBudgetItems();
     fetchTransactions();
     loadDebtPlanBudget();
-  }, [fetchBudgetItems, fetchTransactions, loadDebtPlanBudget]);
+    loadSavingsItems();
+  }, [fetchBudgetItems, fetchTransactions, loadDebtPlanBudget, loadSavingsItems]);
 
   const currentMonthIncomeItems = budgetItems.filter(i => i.type === 'Income' && !i.isNextMonthView);
   const totalIncome = currentMonthIncomeItems.reduce((acc, i) => acc + i.amount, 0);
@@ -222,6 +247,54 @@ export default function BudgetPage() {
     return ccRows.reduce((acc, row) => acc + row.remaining, 0);
   }, [budgetCategories, monthlyBudgetItems, monthTransactions]);
 
+  const { sinkingFundsMonthly, sinkingFundsItemsSavedTotal } = useMemo(() => {
+    const refDate = parse(selectedMonthString + '-01', 'yyyy-MM-dd', new Date());
+    let monthly = 0;
+    let saved = 0;
+    for (const item of savingsItems) {
+      const rate = getExchangeRateForItem(item, exchangeRate);
+      saved += (item.amount || 0) * rate;
+      if (item.status !== 'inactive') {
+        monthly += calculateMonthlyAmount(item, refDate) * rate;
+      }
+    }
+    return {
+      sinkingFundsMonthly: Math.round(monthly * 100) / 100,
+      sinkingFundsItemsSavedTotal: Math.round(saved * 100) / 100,
+    };
+  }, [savingsItems, exchangeRate, selectedMonthString]);
+
+  const wsSinkingFundsAccount = useMemo(
+    () => enrichedAccounts.find(a => isWsSinkingFundsAccount(a.name)),
+    [enrichedAccounts]
+  );
+
+  const sinkingFundsTotalSaved = useMemo(() => {
+    if (wsSinkingFundsAccount) {
+      const accBal = getBalance(wsSinkingFundsAccount);
+      if (Math.abs(accBal) > 0.005) {
+        return accBal;
+      }
+    }
+    return sinkingFundsItemsSavedTotal;
+  }, [wsSinkingFundsAccount, sinkingFundsItemsSavedTotal]);
+
+  const eftSinkingFundsTransferAmount = useMemo(
+    () =>
+      budgetItems
+        .filter(
+          i =>
+            i.type === 'Transfers' &&
+            !i.isNextMonthView &&
+            i.description === 'EFT to Sinking Funds'
+        )
+        .reduce((acc, i) => acc + i.amount, 0),
+    [budgetItems]
+  );
+
+  // Subtract Sinking Funds monthly once (avoid double-counting if EFT to Sinking Funds is already in Transfers)
+  const additionalSinkingFundsMonthly = Math.max(0, sinkingFundsMonthly - eftSinkingFundsTransferAmount);
+
   const effectiveDebtAllocation = availableDebtBudget > 0 ? availableDebtBudget : totalDebtPayments;
 
   const plannedWealthsimpleSpending = useMemo(() => {
@@ -230,9 +303,17 @@ export default function BudgetPage() {
       effectiveDebtAllocation -
       remainingPAPayments -
       remainingPaCcPayments -
-      totalTransfers
+      totalTransfers -
+      additionalSinkingFundsMonthly
     );
-  }, [totalIncome, effectiveDebtAllocation, remainingPAPayments, remainingPaCcPayments, totalTransfers]);
+  }, [
+    totalIncome,
+    effectiveDebtAllocation,
+    remainingPAPayments,
+    remainingPaCcPayments,
+    totalTransfers,
+    additionalSinkingFundsMonthly,
+  ]);
 
   const currentCalendarMonth = format(new Date(), 'yyyy-MM');
   const isFutureMonthSelected = selectedMonthString > currentCalendarMonth;
@@ -249,7 +330,7 @@ export default function BudgetPage() {
   }, [monthTransactions]);
 
   const renderSummarySkeleton = () => (
-    Array.from({ length: 5 }).map((_, i) => (
+    Array.from({ length: 6 }).map((_, i) => (
       <div key={i} className="p-4 border rounded-lg bg-card">
         <Skeleton className="h-5 w-24 mb-2" />
         <Skeleton className="h-7 w-32" />
@@ -293,8 +374,8 @@ export default function BudgetPage() {
       <main className="space-y-8">
         <div>
             <h2 className="text-3xl font-bold font-headline text-primary mb-6">Budget Overview for {selectedMonthLabel}</h2>
-             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-8">
-                {isLoading || isLoadingMonthlyBudget || isLoadingTransactions ? renderSummarySkeleton() : (
+             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
+                {isLoading || isLoadingMonthlyBudget || isLoadingTransactions || isLoadingSavings ? renderSummarySkeleton() : (
                     <>
                         <button
                             type="button"
@@ -371,6 +452,25 @@ export default function BudgetPage() {
                             <h4 className="text-sm text-muted-foreground">Total Transfers</h4>
                             <p className="text-2xl font-semibold mt-1">{formatCurrency(totalTransfers)}</p>
                         </button>
+                        <Link
+                            href="/savings"
+                            className="p-4 border rounded-lg bg-card text-left transition-colors hover:bg-accent/50 block"
+                        >
+                            <h4 className="text-sm text-muted-foreground flex items-center gap-1.5">
+                                <PiggyBank className="h-3.5 w-3.5" />
+                                Sinking Funds
+                            </h4>
+                            <div className="grid grid-cols-2 gap-2 mt-1.5">
+                                <div>
+                                    <span className="text-[11px] text-muted-foreground block">Monthly</span>
+                                    <span className="text-lg font-semibold leading-tight block">{formatCurrency(sinkingFundsMonthly)}</span>
+                                </div>
+                                <div>
+                                    <span className="text-[11px] text-muted-foreground block">Total Saved</span>
+                                    <span className="text-lg font-semibold leading-tight block text-primary">{formatCurrency(sinkingFundsTotalSaved)}</span>
+                                </div>
+                            </div>
+                        </Link>
                     </>
                 )}
             </div>
@@ -419,7 +519,10 @@ export default function BudgetPage() {
                                  plannedSourceLabel = 'Remaining PA (CC)';
                              } else if (isWsSpendingAccount(account.name)) {
                                  plannedTarget = plannedWealthsimpleSpending;
-                                 plannedSourceLabel = 'Left after Debt, PA & Transfers';
+                                 plannedSourceLabel = 'Left after Debt, PA, Transfers & Sinking Funds';
+                             } else if (isWsSinkingFundsAccount(account.name) && Math.abs(balance) <= 0.005 && sinkingFundsItemsSavedTotal > 0) {
+                                 plannedTarget = sinkingFundsItemsSavedTotal;
+                                 plannedSourceLabel = 'Total Saved in Sinking Funds';
                              }
 
                              const usePlannedAsPrimary = plannedTarget !== null && !hasMonthActivity;
