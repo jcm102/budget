@@ -182,7 +182,11 @@ export default function BudgetPage() {
     loadDebtPlanBudget();
   }, [fetchBudgetItems, fetchTransactions, loadDebtPlanBudget]);
 
-  const totalIncome = budgetItems.filter(i => i.type === 'Income' && !i.isNextMonthView).reduce((acc, i) => acc + i.amount, 0);
+  const currentMonthIncomeItems = budgetItems.filter(i => i.type === 'Income' && !i.isNextMonthView);
+  const totalIncome = currentMonthIncomeItems.reduce((acc, i) => acc + i.amount, 0);
+  const totalReceivedIncome = currentMonthIncomeItems
+    .filter(i => i.completed)
+    .reduce((acc, i) => acc + i.amount, 0);
   const totalDebtPayments = budgetItems.filter(i => i.type === 'Debt Payments' && !i.isNextMonthView).reduce((acc, i) => acc + i.amount, 0);
   const totalTransfers = budgetItems.filter(i => i.type === 'Transfers' && !i.isNextMonthView).reduce((acc, i) => acc + i.amount, 0);
 
@@ -301,7 +305,18 @@ export default function BudgetPage() {
                             )}
                         >
                             <h4 className="text-sm text-muted-foreground">Total Income</h4>
-                            <p className="text-2xl font-semibold mt-1">{formatCurrency(totalIncome)}</p>
+                            <div className="grid grid-cols-2 gap-2 mt-1.5">
+                                <div>
+                                    <span className="text-[11px] text-muted-foreground block">Projected</span>
+                                    <span className="text-lg font-semibold leading-tight block">{formatCurrency(totalIncome)}</span>
+                                </div>
+                                <div>
+                                    <span className="text-[11px] text-muted-foreground block">Received</span>
+                                    <span className={cn('text-lg font-semibold leading-tight block', totalReceivedIncome > 0 && 'text-emerald-600 dark:text-emerald-400')}>
+                                        {formatCurrency(totalReceivedIncome)}
+                                    </span>
+                                </div>
+                            </div>
                         </button>
                         <button
                             type="button"
