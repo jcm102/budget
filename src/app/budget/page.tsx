@@ -22,10 +22,20 @@ import { useMonthlyBudget } from '@/app/monthly-budget/hooks/use-monthly-budget'
 import { useTransactions } from '@/app/monthly-budget/hooks/use-transactions';
 import { useToast } from '@/hooks/use-toast';
 import * as SettingsService from '@/services/settings-service';
+import * as DebtService from '@/app/debt/services/debt-service';
 import { cn } from '@/lib/utils';
 
 const formatCurrency = (amount: number) => {
     return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amount);
+};
+
+const isWsPapClearingAccount = (name?: string | null) => {
+  const normalized = (name || '').trim().toLowerCase();
+  return normalized === 'wealthsimple pap/clearing acct.' || normalized === 'wealthsimple pap/clearing acct';
+};
+
+const isWsSpendingAccount = (name?: string | null) => {
+  return (name || '').trim().toLowerCase() === 'wealthsimple spending';
 };
 
 export default function BudgetPage() {
@@ -33,7 +43,7 @@ export default function BudgetPage() {
   const [activeTab, setActiveTab] = useState('income');
   const { budgetItems, updateBudgetItem, deleteBudgetItem, toggleBudgetItemCompleted, isLoading, fetchBudgetItems } = useBudget(selectedMonthString);
   const { accounts, isLoading: isLoadingAccounts } = useAccountDetails();
-  const { debts, isLoading: isLoadingDebts } = useDebt();
+  const { debts, isLoading: isLoadingDebts } = useDebt(selectedMonthString);
   const {
     budgetItems: monthlyBudgetItems,
     categories: budgetCategories,
@@ -49,6 +59,20 @@ export default function BudgetPage() {
   const [savedKeyAccountIds, setSavedKeyAccountIds] = useState<string[] | null>(null);
   const [isLoadingKeyAccounts, setIsLoadingKeyAccounts] = useState(true);
   const [isCustomizeOpen, setIsCustomizeOpen] = useState(false);
+  const [availableDebtBudget, setAvailableDebtBudget] = useState<number>(0);
+
+  const loadDebtPlanBudget = useCallback(async () => {
+    try {
+      const settings = await DebtService.getPlanSettings();
+      setAvailableDebtBudget(settings.totalMonthlyPayment || 0);
+    } catch (error) {
+      console.error('Failed to load debt plan settings:', error);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadDebtPlanBudget();
+  }, [loadDebtPlanBudget]);
 
   useEffect(() => {
     let active = true;
@@ -155,7 +179,8 @@ export default function BudgetPage() {
   const handleRefreshAll = useCallback(() => {
     fetchBudgetItems();
     fetchTransactions();
-  }, [fetchBudgetItems, fetchTransactions]);
+    loadDebtPlanBudget();
+  }, [fetchBudgetItems, fetchTransactions, loadDebtPlanBudget]);
 
   const totalIncome = budgetItems.filter(i => i.type === 'Income' && !i.isNextMonthView).reduce((acc, i) => acc + i.amount, 0);
   const totalDebtPayments = budgetItems.filter(i => i.type === 'Debt Payments' && !i.isNextMonthView).reduce((acc, i) => acc + i.amount, 0);
@@ -192,6 +217,32 @@ export default function BudgetPage() {
     const ccRows = computeCcPapRows(budgetCategories, monthlyBudgetItems, monthTransactions);
     return ccRows.reduce((acc, row) => acc + row.remaining, 0);
   }, [budgetCategories, monthlyBudgetItems, monthTransactions]);
+
+  const effectiveDebtAllocation = availableDebtBudget > 0 ? availableDebtBudget : totalDebtPayments;
+
+  const plannedWealthsimpleSpending = useMemo(() => {
+    return (
+      totalIncome -
+      effectiveDebtAllocation -
+      remainingPAPayments -
+      remainingPaCcPayments -
+      totalTransfers
+    );
+  }, [totalIncome, effectiveDebtAllocation, remainingPAPayments, remainingPaCcPayments, totalTransfers]);
+
+  const currentCalendarMonth = format(new Date(), 'yyyy-MM');
+  const isFutureMonthSelected = selectedMonthString > currentCalendarMonth;
+
+  const accountsWithMonthTransactions = useMemo(() => {
+    const ids = new Set<string>();
+    monthTransactions.forEach(tx => {
+      if (tx.sourceAccountId) ids.add(tx.sourceAccountId);
+      tx.splits?.forEach(split => {
+        if (split.destinationAccountId) ids.add(split.destinationAccountId);
+      });
+    });
+    return ids;
+  }, [monthTransactions]);
 
   const renderSummarySkeleton = () => (
     Array.from({ length: 5 }).map((_, i) => (
@@ -261,7 +312,16 @@ export default function BudgetPage() {
                             )}
                         >
                             <h4 className="text-sm text-muted-foreground">Total Debt Payments</h4>
-                            <p className="text-2xl font-semibold mt-1">{formatCurrency(totalDebtPayments)}</p>
+                            <div className="grid grid-cols-2 gap-2 mt-1.5">
+                                <div>
+                                    <span className="text-[11px] text-muted-foreground block">Available</span>
+                                    <span className="text-lg font-semibold leading-tight block">{formatCurrency(availableDebtBudget)}</span>
+                                </div>
+                                <div>
+                                    <span className="text-[11px] text-muted-foreground block">Planned</span>
+                                    <span className="text-lg font-semibold leading-tight block">{formatCurrency(totalDebtPayments)}</span>
+                                </div>
+                            </div>
                         </button>
                         <button
                             type="button"
@@ -329,18 +389,56 @@ export default function BudgetPage() {
                          displayedKeyAccounts.map(account => {
                              const balance = getBalance(account);
                              const unrealized = getUnrealizedIncomeForAccount(account);
+                             const hasMonthActivity =
+                                 !isFutureMonthSelected &&
+                                 (accountsWithMonthTransactions.has(account.id) || Math.abs(balance) > 0.005);
+
+                             let plannedTarget: number | null = null;
+                             let plannedSourceLabel: string | null = null;
+
+                             if (isWsPapClearingAccount(account.name)) {
+                                 plannedTarget = remainingPAPayments;
+                                 plannedSourceLabel = 'Remaining PA (Chequing)';
+                             } else if (isCcPapPaymentMethod(account.name)) {
+                                 plannedTarget = remainingPaCcPayments;
+                                 plannedSourceLabel = 'Remaining PA (CC)';
+                             } else if (isWsSpendingAccount(account.name)) {
+                                 plannedTarget = plannedWealthsimpleSpending;
+                                 plannedSourceLabel = 'Left after Debt, PA & Transfers';
+                             }
+
+                             const usePlannedAsPrimary = plannedTarget !== null && !hasMonthActivity;
                              const showActualAndBook =
-                                 account.name === 'Libro Chequing' ||
-                                 (account.type === 'Chequing' && unrealized > 0);
+                                 !usePlannedAsPrimary &&
+                                 (account.name === 'Libro Chequing' ||
+                                     (account.type === 'Chequing' && unrealized > 0));
 
                              return (
                                  <Link key={account.id} href={`/accounts/${account.id}?from=budget`} className="block">
                                      <div className="p-4 border rounded-lg bg-card hover:bg-accent transition-colors flex flex-col justify-between shadow-sm h-full">
                                          <div className="flex items-center justify-between gap-2">
                                              <h4 className="text-muted-foreground text-sm font-medium truncate">{account.name}</h4>
-                                             <span className="text-[11px] text-muted-foreground/80 shrink-0">{account.type}</span>
+                                             <span className="text-[11px] text-muted-foreground/80 shrink-0">
+                                                 {usePlannedAsPrimary ? 'Planned' : account.type}
+                                             </span>
                                          </div>
-                                         {showActualAndBook ? (
+                                         {usePlannedAsPrimary && plannedTarget !== null ? (
+                                             <div className="mt-2">
+                                                 <p
+                                                     className={cn(
+                                                         'text-2xl font-bold',
+                                                         plannedTarget < 0 ? 'text-destructive' : 'text-primary'
+                                                     )}
+                                                 >
+                                                     {formatCurrency(plannedTarget)}
+                                                 </p>
+                                                 {plannedSourceLabel && (
+                                                     <span className="text-[11px] text-muted-foreground block mt-0.5">
+                                                         {plannedSourceLabel}
+                                                     </span>
+                                                 )}
+                                             </div>
+                                         ) : showActualAndBook ? (
                                              <div className="grid grid-cols-2 gap-4 mt-2">
                                                  <div>
                                                      <span className="text-xs text-muted-foreground block">Actual</span>
@@ -352,7 +450,14 @@ export default function BudgetPage() {
                                                  </div>
                                              </div>
                                          ) : (
-                                             <p className="text-2xl font-bold mt-2 text-primary">{formatCurrency(balance)}</p>
+                                             <div className="mt-2">
+                                                 <p className="text-2xl font-bold text-primary">{formatCurrency(balance)}</p>
+                                                 {plannedTarget !== null && (
+                                                     <span className="text-[11px] text-muted-foreground block mt-0.5">
+                                                         Planned: {formatCurrency(plannedTarget)}
+                                                     </span>
+                                                 )}
+                                             </div>
                                          )}
                                      </div>
                                  </Link>
