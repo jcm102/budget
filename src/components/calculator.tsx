@@ -8,6 +8,77 @@ import { cn } from '@/lib/utils';
 import { Delete, Copy } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 
+// Safe, CSP-compliant arithmetic expression evaluator (supports +, -, *, /, parentheses, decimals, unary +/-)
+function evaluateExpression(expr: string): number {
+  const cleaned = expr.replace(/\s+/g, '');
+  if (!cleaned) throw new Error('Empty expression');
+  if (!/^[0-9+\-*/().]+$/.test(cleaned)) {
+    throw new Error('Invalid characters');
+  }
+
+  let pos = 0;
+
+  const parseExpression = (): number => {
+    let value = parseTerm();
+    while (pos < cleaned.length && (cleaned[pos] === '+' || cleaned[pos] === '-')) {
+      const op = cleaned[pos++];
+      const right = parseTerm();
+      value = op === '+' ? value + right : value - right;
+    }
+    return value;
+  };
+
+  const parseTerm = (): number => {
+    let value = parseFactor();
+    while (pos < cleaned.length && (cleaned[pos] === '*' || cleaned[pos] === '/')) {
+      const op = cleaned[pos++];
+      const right = parseFactor();
+      if (op === '/') {
+        if (right === 0) throw new Error('Division by zero');
+        value /= right;
+      } else {
+        value *= right;
+      }
+    }
+    return value;
+  };
+
+  const parseFactor = (): number => {
+    if (pos < cleaned.length && (cleaned[pos] === '+' || cleaned[pos] === '-')) {
+      const op = cleaned[pos++];
+      const val = parseFactor();
+      return op === '-' ? -val : val;
+    }
+
+    if (cleaned[pos] === '(') {
+      pos++; // consume '('
+      const value = parseExpression();
+      if (cleaned[pos] !== ')') throw new Error('Missing closing parenthesis');
+      pos++; // consume ')'
+      return value;
+    }
+
+    const start = pos;
+    let hasDot = false;
+    while (pos < cleaned.length && (/[0-9]/.test(cleaned[pos]) || (!hasDot && cleaned[pos] === '.'))) {
+      if (cleaned[pos] === '.') hasDot = true;
+      pos++;
+    }
+    if (start === pos) throw new Error('Expected number');
+    const numStr = cleaned.slice(start, pos);
+    if (numStr === '.') throw new Error('Invalid number');
+    const num = Number(numStr);
+    if (!Number.isFinite(num)) throw new Error('Invalid number');
+    return num;
+  };
+
+  const result = parseExpression();
+  if (pos !== cleaned.length || !Number.isFinite(result)) {
+    throw new Error('Unexpected token');
+  }
+  return result;
+}
+
 export function Calculator({ onUseResult }: { onUseResult?: (result: string) => void }) {
   const [input, setInput] = useState('');
   const [result, setResult] = useState('');
@@ -30,8 +101,7 @@ export function Calculator({ onUseResult }: { onUseResult?: (result: string) => 
   const calculateResult = () => {
     if (result === 'Error' || !input) return;
     try {
-      // Using a safer evaluation method
-      const calculatedResult = new Function('return ' + input)();
+      const calculatedResult = evaluateExpression(input);
       const roundedResult = parseFloat(calculatedResult.toFixed(2));
       setResult(String(roundedResult));
     } catch (error) {
