@@ -11,7 +11,11 @@ import { useFirestore } from '@/firebase';
 import { format, addMonths, parse } from 'date-fns';
 import { collection, query, where, getDocs, limit, doc, getDoc } from 'firebase/firestore';
 import { addTransaction, deleteTransaction } from '@/app/monthly-budget/services/monthly-budget-service';
-import { bulkFundSinkingFunds, bulkWithdrawSinkingFunds } from '@/services/savings-service';
+import { bulkFundSinkingFunds, bulkWithdrawSinkingFunds, getSavingsItems } from '@/services/savings-service';
+import * as SettingsService from '@/services/settings-service';
+import { calculateMonthlyAmount, getExchangeRateForItem } from '@/app/savings/hooks/use-savings';
+
+const SINKING_FUNDS_CATEGORY_ID = 'KbWSJVpQRZBOTmu8HxjI';
 
 export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'), onMutation?: () => void) {
   const [budgetItems, setBudgetItems] = useState<BudgetItem[]>([]);
@@ -28,14 +32,55 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
         const fetchedItems = await BudgetService.getBudgetItems(db, selectedMonth);
         const regularItems = fetchedItems.filter(item => item.type !== 'Debt Payments');
 
-        // Fetch current and next month's debts dynamically relative to selected month
+        // Fetch current and next month's debts and sinking funds dynamically relative to selected month
         const currentMonth = selectedMonth;
         const nextMonth = format(addMonths(parse(selectedMonth + '-01', 'yyyy-MM-dd', new Date()), 1), 'yyyy-MM');
         
-        const [currentDebts, nextDebts] = await Promise.all([
+        const [currentDebts, nextDebts, allSavingsItems, exchangeRate] = await Promise.all([
           DebtService.getDebts(currentMonth),
-          DebtService.getDebts(nextMonth)
+          DebtService.getDebts(nextMonth),
+          getSavingsItems('all').catch(() => []),
+          SettingsService.getExchangeRate().catch(() => 1.35),
         ]);
+
+        const computeSinkingFundsMonthlyForMonth = (monthStr: string) => {
+          const refDate = parse(monthStr + '-01', 'yyyy-MM-dd', new Date());
+          let sum = 0;
+          for (const sf of allSavingsItems) {
+            if (sf.status === 'inactive') continue;
+            const rate = getExchangeRateForItem(sf, exchangeRate);
+            sum += calculateMonthlyAmount(sf, refDate) * rate;
+          }
+          return Math.round(sum * 100) / 100;
+        };
+
+        const currentMonthSfTotal = computeSinkingFundsMonthlyForMonth(currentMonth);
+        const nextMonthSfTotal = computeSinkingFundsMonthlyForMonth(nextMonth);
+
+        // Keep the live EFT to Sinking Funds transfer row aligned with the selected month's active monthly total
+        // (including when Scheduled is checked, until it is marked Complete)
+        const syncedRegularItems = regularItems.map(item => {
+          const isSfTransfer =
+            item.type === 'Transfers' &&
+            (item.id.startsWith('sinking-funds-transfer') ||
+              item.originalId?.startsWith('sinking-funds-transfer'));
+          if (isSfTransfer && !item.completed) {
+            const liveAmount = item.isNextMonthView ? nextMonthSfTotal : currentMonthSfTotal;
+            const updatedSplits = Array.isArray(item.splits)
+              ? item.splits.map(s =>
+                  s.type === 'expense' && s.categoryId === SINKING_FUNDS_CATEGORY_ID
+                    ? { ...s, amount: liveAmount }
+                    : s
+                )
+              : item.splits;
+            return {
+              ...item,
+              amount: liveAmount,
+              splits: updatedSplits,
+            };
+          }
+          return item;
+        });
 
         const virtualDebtItems: BudgetItem[] = [];
         
@@ -77,7 +122,7 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
           } as any);
         });
 
-        setBudgetItems([...regularItems, ...virtualDebtItems]);
+        setBudgetItems([...syncedRegularItems, ...virtualDebtItems]);
       } catch (error: any) {
         console.error('Failed to load budget items:', error);
         toast({
@@ -331,9 +376,18 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
             i.id === id ? { ...i, completed: true, transactionId } : i
           )
         );
-        await BudgetService.updateBudgetItem(db, id, { completed: true, transactionId });
+        const isSfTransfer =
+          item.description === 'EFT to Sinking Funds' ||
+          item.id.startsWith('sinking-funds-transfer') ||
+          Boolean(item.originalId?.startsWith('sinking-funds-transfer'));
+
+        await BudgetService.updateBudgetItem(db, id, {
+          completed: true,
+          transactionId,
+          ...(isSfTransfer ? { amount: item.amount } : {}),
+        });
         // If this is the EFT to Sinking Funds transfer, auto-fund all active sinking fund items
-        if (item.description === 'EFT to Sinking Funds') {
+        if (isSfTransfer) {
           await bulkFundSinkingFunds(selectedMonth);
         }
         onMutation?.();
@@ -359,7 +413,7 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
         );
         await BudgetService.updateBudgetItem(db, id, { completed: false, transactionId: null });
         // If this is the EFT to Sinking Funds transfer, reverse the auto-funding
-        if (item.description === 'EFT to Sinking Funds') {
+        if (item.description === 'EFT to Sinking Funds' || item.id.startsWith('sinking-funds-transfer')) {
           await bulkWithdrawSinkingFunds(selectedMonth);
         }
         onMutation?.();

@@ -279,21 +279,28 @@ export default function BudgetPage() {
     return sinkingFundsItemsSavedTotal;
   }, [wsSinkingFundsAccount, sinkingFundsItemsSavedTotal]);
 
-  const eftSinkingFundsTransferAmount = useMemo(
+  const sinkingFundsTransferAmount = useMemo(
     () =>
       budgetItems
-        .filter(
-          i =>
-            i.type === 'Transfers' &&
-            !i.isNextMonthView &&
-            i.description === 'EFT to Sinking Funds'
-        )
+        .filter(i => {
+          if (i.type !== 'Transfers' || i.isNextMonthView) return false;
+          const desc = (i.description || '').toLowerCase();
+          const to = (i.transferTo || '').toLowerCase();
+          const hasSfSplit =
+            Array.isArray(i.splits) && i.splits.some(s => s.categoryId === 'KbWSJVpQRZBOTmu8HxjI');
+          return (
+            i.id.startsWith('sinking-funds-transfer') ||
+            desc.includes('sinking fund') ||
+            to.includes('sinking fund') ||
+            hasSfSplit
+          );
+        })
         .reduce((acc, i) => acc + i.amount, 0),
     [budgetItems]
   );
 
-  // Subtract Sinking Funds monthly once (avoid double-counting if EFT to Sinking Funds is already in Transfers)
-  const additionalSinkingFundsMonthly = Math.max(0, sinkingFundsMonthly - eftSinkingFundsTransferAmount);
+  // Never double-count Sinking Funds: subtract only any portion not already inside totalTransfers
+  const additionalSinkingFundsMonthly = Math.max(0, sinkingFundsMonthly - sinkingFundsTransferAmount);
 
   const effectiveDebtAllocation = availableDebtBudget > 0 ? availableDebtBudget : totalDebtPayments;
 
@@ -451,6 +458,11 @@ export default function BudgetPage() {
                         >
                             <h4 className="text-sm text-muted-foreground">Total Transfers</h4>
                             <p className="text-2xl font-semibold mt-1">{formatCurrency(totalTransfers)}</p>
+                            {sinkingFundsTransferAmount > 0 && (
+                                <span className="text-[11px] text-muted-foreground block mt-0.5">
+                                    Includes {formatCurrency(sinkingFundsTransferAmount)} Sinking Funds
+                                </span>
+                            )}
                         </button>
                         <Link
                             href="/savings"

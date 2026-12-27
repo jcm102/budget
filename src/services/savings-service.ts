@@ -207,13 +207,19 @@ function getExchangeRate(item: any, currentRate: number): number {
 export async function syncSinkingFundsBudget(targetMonth?: string, fromCycle?: boolean): Promise<void> {
   try {
     const currentRate = await SettingsService.getExchangeRate();
-    const transfereesSnapshot = await db.collection('transferees').get();
-    const activeAccountIds = new Set(transfereesSnapshot.docs.map(doc => doc.id));
+    const [transfereesSnapshot, accountsSnapshot] = await Promise.all([
+      db.collection('transferees').get(),
+      db.collection('accounts').get(),
+    ]);
+    const activeAccountIds = new Set([
+      ...transfereesSnapshot.docs.map(doc => doc.id),
+      ...accountsSnapshot.docs.map(doc => doc.id),
+    ]);
 
     const snapshot = await db.collection(SAVINGS_COLLECTION).get();
     const items = snapshot.docs
       .map(doc => ({ id: doc.id, ...doc.data() } as SavingsItem))
-      .filter(item => activeAccountIds.has(item.accountId) && item.status !== 'inactive');
+      .filter(item => (!item.accountId || activeAccountIds.has(item.accountId)) && item.status !== 'inactive');
 
     const today = new Date();
     const currentMonth = format(today, 'yyyy-MM');
@@ -225,11 +231,13 @@ export async function syncSinkingFundsBudget(targetMonth?: string, fromCycle?: b
     const BUDGET_ITEMS_COLLECTION = 'monthly-budget-items';
 
     // Current month total used for the stable transfer doc
-    const currentTotalMonthly = items.reduce((sum, item) => {
-      const monthly = calculateMonthlyAmount(item, currentMonth);
-      const rate = getExchangeRate(item, currentRate);
-      return sum + (monthly * rate);
-    }, 0);
+    const currentTotalMonthly = Math.round(
+      items.reduce((sum, item) => {
+        const monthly = calculateMonthlyAmount(item, currentMonth);
+        const rate = getExchangeRate(item, currentRate);
+        return sum + (monthly * rate);
+      }, 0) * 100
+    ) / 100;
 
     for (const month of months) {
       if (month < '2026-08') {
@@ -310,8 +318,8 @@ export async function syncSinkingFundsBudget(targetMonth?: string, fromCycle?: b
         amount: currentTotalMonthly,
         date: TRANSFER_START_DATE,
         frequency: 'Monthly',
-        transferFrom: 'Libro Chequing',
-        transferTo: 'EQ Sinking Funds',
+        transferFrom: 'Wealthsimple PAP/Clearing Acct.',
+        transferTo: 'Wealthsimple Sinking Funds',
         completed: false,
         scheduled: false,
         splits: [{
@@ -358,13 +366,19 @@ export async function bulkFundSinkingFunds(month: string): Promise<void> {
   // (No removal needed for future months; earlier months already shouldn't exist.)
 
   const currentRate = await SettingsService.getExchangeRate();
-  const activeSnap = await db.collection('transferees').get();
-  const activeIds = new Set(activeSnap.docs.map(d => d.id));
+  const [activeSnap, legacyAccountsSnap] = await Promise.all([
+    db.collection('transferees').get(),
+    db.collection('accounts').get(),
+  ]);
+  const activeIds = new Set([
+    ...activeSnap.docs.map(d => d.id),
+    ...legacyAccountsSnap.docs.map(d => d.id),
+  ]);
 
   const fundsSnap = await db.collection(SAVINGS_COLLECTION).get();
   const items = fundsSnap.docs
     .map(d => ({ id: d.id, ...d.data() }))
-    .filter((item: any) => activeIds.has(item.accountId) && item.status !== 'inactive') as any[];
+    .filter((item: any) => (!item.accountId || activeIds.has(item.accountId)) && item.status !== 'inactive') as any[];
 
   const batch = db.batch();
   const now = new Date().toISOString();
