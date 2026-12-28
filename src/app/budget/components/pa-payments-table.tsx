@@ -1,10 +1,21 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { format, parse, addMonths } from 'date-fns';
-import { Pencil, Trash2, PlusCircle, Repeat, Info, ArrowUpDown, RotateCcw, AlertCircle, ExternalLink } from 'lucide-react';
-import type { BudgetItem, Category } from '@/types';
+import {
+  ArrowRightLeft,
+  ArrowUpDown,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  ExternalLink,
+  Info,
+  Pencil,
+  Send,
+  Wallet,
+} from 'lucide-react';
+import type { BudgetItem, BudgetSubItem, Category, MonthlyBudgetItem, Transaction } from '@/types';
 import {
   Table,
   TableBody,
@@ -15,513 +26,838 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Button } from '@/components/ui/button';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from '@/components/ui/alert-dialog';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Badge } from '@/components/ui/badge';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover';
-import { BudgetForm } from '@/app/budget/components/budget-form';
-import { useBudget } from '@/app/budget/hooks/use-budget';
-import { Skeleton } from '@/components/ui/skeleton';
-import { cn } from '@/lib/utils';
-import { buttonVariants } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { Checkbox } from '@/components/ui/checkbox';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { cn, generateUUID } from '@/lib/utils';
 import { useMonthlyBudget } from '@/app/monthly-budget/hooks/use-monthly-budget';
-import { isCcPapPaymentMethod } from '@/app/budget/components/pa-payments-cc-table';
-import {
-  computeMonthlyBudgetRowsByMatcher,
-  isWsPapClearingPaymentMethod,
-  WS_PAP_CLEARING_ACCOUNT_NAME,
-  type MonthlyAccountBudgetRow,
-} from '@/app/budget/components/spending-budget-table';
+import { useTransactions } from '@/app/monthly-budget/hooks/use-transactions';
+import { BudgetBreakdownForm } from '@/app/monthly-budget/components/budget-breakdown-form';
+import { useToast } from '@/hooks/use-toast';
 
-type SortConfig = {
-    key: keyof BudgetItem;
-    direction: 'ascending' | 'descending';
-} | null;
+export const WS_PAP_CLEARING_ACCOUNT_NAME = 'Wealthsimple PAP/Clearing Acct.';
+const SINKING_FUNDS_CATEGORY_ID = 'KbWSJVpQRZBOTmu8HxjI';
+const DEBT_CATEGORY_NAMES = new Set(['credit cards', 'loans', 'line of credit']);
 
-const parseDate = (dateString: string) => {
-    return parse(dateString.split('T')[0], 'yyyy-MM-dd', new Date());
-};
-
-const SortableHeader = ({ column, label, sortConfig, requestSort, className }: { column: keyof BudgetItem, label: string, sortConfig: SortConfig, requestSort: (key: keyof BudgetItem) => void, className?: string }) => {
-  const isSorted = sortConfig?.key === column;
-  const direction = isSorted ? sortConfig.direction : 'ascending';
-  return (
-    <TableHead className={className}>
-      <Button variant="ghost" onClick={() => requestSort(column)}>
-        {label}
-        {isSorted && <ArrowUpDown className={`ml-2 h-4 w-4 transform ${direction === 'descending' ? 'rotate-180' : ''}`} />}
-        {!isSorted && <ArrowUpDown className="ml-2 h-4 w-4 opacity-0 group-hover:opacity-50" />}
-      </Button>
-    </TableHead>
-  )
+export function isWsPapClearingPaymentMethod(paymentMethod?: string | null): boolean {
+  const n = (paymentMethod || '').trim().toLowerCase();
+  return n === 'wealthsimple pap/clearing acct.' || n === 'wealthsimple pap/clearing acct';
 }
 
-type PaymentsTableContentProps = {
-    items: BudgetItem[];
-    isLoading: boolean;
-    onEdit: (item: BudgetItem) => void;
-    onDelete: (id: string, deleteType?: 'instance' | 'pattern') => void;
-    onToggleCompleted: (id: string, completed: boolean) => void;
-    categoryMap: Record<string, string>;
-};
-
-function PaymentsTableContent({ items, isLoading, onEdit, onDelete, onToggleCompleted, categoryMap }: PaymentsTableContentProps) {
-    const [sortConfig, setSortConfig] = useState<SortConfig>(null);
-    const [deletingItem, setDeletingItem] = useState<BudgetItem | null>(null);
-
-    const sortedItems = useMemo(() => {
-        let sortableItems = [...items];
-        if (sortConfig !== null) {
-            sortableItems.sort((a, b) => {
-                let aVal = a[sortConfig.key];
-                let bVal = b[sortConfig.key];
-
-                if (sortConfig.key === 'date') {
-                    aVal = parseDate(a.date as string).getTime();
-                    bVal = parseDate(b.date as string).getTime();
-                }
-
-                if (aVal === undefined || aVal === null) return 1;
-                if (bVal === undefined || bVal === null) return -1;
-
-                if (aVal < bVal) {
-                    return sortConfig.direction === 'ascending' ? -1 : 1;
-                }
-                if (aVal > bVal) {
-                    return sortConfig.direction === 'ascending' ? 1 : -1;
-                }
-                return 0;
-            });
-        }
-        return sortableItems;
-    }, [items, sortConfig]);
-
-    const requestSort = (key: keyof BudgetItem) => {
-        let direction: 'ascending' | 'descending' = 'ascending';
-        if (sortConfig && sortConfig.key === key && sortConfig.direction === 'ascending') {
-            direction = 'descending';
-        }
-        setSortConfig({ key, direction });
-    };
-
-    const formatCurrency = (amount: number) => {
-        return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amount);
-    };
-
-    const renderLoadingSkeleton = () => (
-        Array.from({ length: 3 }).map((_, i) => (
-            <TableRow key={`skeleton-${i}`}>
-                <TableCell colSpan={7}><Skeleton className="h-8 w-full" /></TableCell>
-            </TableRow>
-        ))
-    );
-
-    const total = items.reduce((acc, item) => acc + item.amount, 0);
-    const remainingTotal = items.filter(item => !item.completed).reduce((acc, item) => acc + item.amount, 0);
-
-    const handleDeleteInstance = () => {
-        if (deletingItem) {
-            onDelete(deletingItem.id, 'instance');
-            setDeletingItem(null);
-        }
-    };
-
-    const handleDeletePattern = () => {
-        if (deletingItem) {
-            onDelete(deletingItem.id, 'pattern');
-            setDeletingItem(null);
-        }
-    };
-
-    const handleDeleteOneTime = () => {
-        if (deletingItem) {
-            onDelete(deletingItem.id);
-            setDeletingItem(null);
-        }
-    };
-
-    return (
-        <div className="rounded-lg border bg-card text-card-foreground shadow-sm">
-            <div className="overflow-x-auto">
-                <Table>
-                    <TableHeader>
-                        <TableRow>
-                            <TableHead className="w-[50px]">Paid</TableHead>
-                            <SortableHeader column="description" label="Description" sortConfig={sortConfig} requestSort={requestSort} />
-                            <TableHead>Category</TableHead>
-                            <SortableHeader column="date" label="Date" sortConfig={sortConfig} requestSort={requestSort} />
-                            <TableHead>Frequency</TableHead>
-                            <SortableHeader column="amount" label="Amount" sortConfig={sortConfig} requestSort={requestSort} className="text-right" />
-                            <TableHead className="w-[100px] text-right">Actions</TableHead>
-                        </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                    {isLoading ? (
-                        renderLoadingSkeleton()
-                    ) : sortedItems.length > 0 ? (
-                        sortedItems.map((item) => (
-                        <TableRow key={item.id} data-state={item.completed ? "completed" : "" } className={cn(item.completed && "bg-accent/30 text-muted-foreground")}>
-                            <TableCell>
-                                <Checkbox
-                                checked={item.completed}
-                                onCheckedChange={() => onToggleCompleted(item.id, item.completed || false)}
-                                aria-label={`Mark ${item.description} as paid`}
-                                />
-                            </TableCell>
-                            <TableCell className={cn("font-medium", item.completed && "line-through")}>{item.description}</TableCell>
-                            <TableCell>{item.budgetCategoryId ? categoryMap[item.budgetCategoryId] || 'Uncategorized' : 'Uncategorized'}</TableCell>
-                            <TableCell>{format(parseDate(item.date), 'PPP')}</TableCell>
-                            <TableCell>
-                            {item.frequency !== 'One-Time' ? (
-                                <Badge variant="secondary" className="gap-1 items-center">
-                                <Repeat className="h-3 w-3" /> {item.frequency}
-                                </Badge>
-                            ) : (
-                                <Badge variant="outline">One-Time</Badge>
-                            )}
-                            </TableCell>
-                            <TableCell className="text-right">{formatCurrency(item.amount)}</TableCell>
-                            <TableCell className="text-right">
-                            <div className="flex justify-end gap-2">
-                                <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => onEdit(item)}>
-                                <Pencil className="h-4 w-4" />
-                                </Button>
-                                <Button variant="ghost" size="icon" className="h-8 w-8 hover:text-destructive" onClick={() => setDeletingItem(item)}>
-                                <Trash2 className="h-4 w-4" />
-                                </Button>
-                            </div>
-                            </TableCell>
-                        </TableRow>
-                        ))
-                    ) : (
-                        <TableRow>
-                        <TableCell colSpan={7} className="h-24 text-center">
-                            No pre-authorized payments added yet.
-                        </TableCell>
-                        </TableRow>
-                    )}
-                    </TableBody>
-                    {sortedItems.length > 0 && (
-                        <TableFooter>
-                                <TableRow>
-                                    <TableCell colSpan={5} className="font-semibold text-right">Remaining</TableCell>
-                                    <TableCell className="text-right font-semibold">{formatCurrency(remainingTotal)}</TableCell>
-                                    <TableCell />
-                                </TableRow>
-                                <TableRow>
-                                    <TableCell colSpan={5} className="font-semibold text-right">Total</TableCell>
-                                    <TableCell className="text-right font-semibold">{formatCurrency(total)}</TableCell>
-                                    <TableCell />
-                                </TableRow>
-                        </TableFooter>
-                    )}
-                </Table>
-            </div>
-
-            <Dialog open={!!deletingItem} onOpenChange={(open) => !open && setDeletingItem(null)}>
-                <DialogContent className="sm:max-w-md">
-                    {deletingItem && (
-                        <>
-                            <DialogHeader>
-                                <DialogTitle>
-                                    {deletingItem.id.includes('-') ? "Delete Recurring Item" : "Delete Pre-Authorized Payment"}
-                                </DialogTitle>
-                                <DialogDescription>
-                                    {deletingItem.id.includes('-') 
-                                        ? "This is a recurring pre-authorized payment. Would you like to delete only this specific instance, or the entire recurring series?"
-                                        : "Are you sure you want to delete this pre-authorized payment? This action cannot be undone."
-                                    }
-                                </DialogDescription>
-                            </DialogHeader>
-                            <DialogFooter className="flex flex-col sm:flex-row gap-2 sm:justify-end mt-4">
-                                <Button variant="outline" onClick={() => setDeletingItem(null)}>
-                                    Cancel
-                                </Button>
-                                {deletingItem.id.includes('-') ? (
-                                    <>
-                                        <Button variant="outline" onClick={handleDeleteInstance}>
-                                            This Instance Only
-                                        </Button>
-                                        <Button variant="destructive" onClick={handleDeletePattern}>
-                                            Entire Series
-                                        </Button>
-                                    </>
-                                ) : (
-                                    <Button variant="destructive" onClick={handleDeleteOneTime}>
-                                        Delete
-                                    </Button>
-                                )}
-                            </DialogFooter>
-                        </>
-                    )}
-                </DialogContent>
-            </Dialog>
-        </div>
-    )
+export interface ChequingPapRow {
+  id: string;
+  name: string;
+  rawSubName?: string;
+  categoryId: string;
+  categoryName: string;
+  parentName: string | null;
+  budgeted: number;
+  actualSpent: number;
+  remaining: number;
+  isPaid: boolean;
+  isSubItem: boolean;
+  recurring: boolean;
+  paymentDate?: string | null;
+  notes?: string;
+  categoryObj: Category;
+  budgetItemObj: MonthlyBudgetItem | null;
+  matchingTransactions: Transaction[];
 }
 
-export function PaPaymentsTable({ month, onMutation }: { month: string, onMutation?: () => void }) {
-  const { budgetItems, addBudgetItem, updateBudgetItem, deleteBudgetItem, toggleBudgetItemCompleted, cycleBudgetItems, isLoading } = useBudget(month, onMutation);
-  const { categories: budgetCategories, budgetItems: monthlyBudgetItems } = useMonthlyBudget(month);
-  const [isFormOpen, setIsFormOpen] = useState(false);
-  const [editingItem, setEditingItem] = useState<BudgetItem | null>(null);
-  const [addingMissingId, setAddingMissingId] = useState<string | null>(null);
+export function computeChequingPapRows(
+  categories: Category[],
+  monthlyBudgetItems: any[],
+  transactions: Transaction[],
+  transfers: BudgetItem[] = []
+): ChequingPapRow[] {
+  const parentIdsWithChildren = new Set<string>();
+  categories.forEach(c => {
+    if (c.parentId && c.parentId !== 'null' && c.parentId !== 'undefined') {
+      parentIdsWithChildren.add(c.parentId);
+    }
+  });
 
-  const currentMonthLabel = format(parse(month + '-01', 'yyyy-MM-dd', new Date()), 'MMMM');
-  const nextMonthLabel = format(addMonths(parse(month + '-01', 'yyyy-MM-dd', new Date()), 1), 'MMMM');
+  const catById = new Map<string, Category>();
+  categories.forEach(c => catById.set(c.id, c));
 
-  const { currentMonthItems, nextMonthItems } = useMemo(() => {
-    const catById = new Map(budgetCategories.map(c => [c.id, c]));
-    const isLinkedToCcPap = (item: BudgetItem) => {
-      if (!item.budgetCategoryId) return false;
-      let current = catById.get(item.budgetCategoryId);
-      let guard = 0;
-      while (current && guard < 10) {
-        if (current.paymentMethod && current.paymentMethod !== 'none' && current.paymentMethod !== 'undefined') {
-          return isCcPapPaymentMethod(current.paymentMethod);
-        }
-        current = current.parentId ? catById.get(current.parentId) : undefined;
-        guard++;
+  const resolveCategoryPaymentMethod = (cat: Category): string => {
+    let current: Category | undefined = cat;
+    let guard = 0;
+    while (current && guard < 10) {
+      if (current.paymentMethod && current.paymentMethod !== 'none' && current.paymentMethod !== 'undefined') {
+        return current.paymentMethod;
       }
-      return false;
-    };
+      current = current.parentId ? catById.get(current.parentId) : undefined;
+      guard++;
+    }
+    return '';
+  };
 
-    const allPaPayments = budgetItems.filter(
-      item => item.type === 'Pre-Authorized Payments' && !isLinkedToCcPap(item)
-    );
-    return {
-      currentMonthItems: allPaPayments.filter(item => !item.isNextMonthView),
-      nextMonthItems: allPaPayments.filter(item => item.isNextMonthView),
-    };
-  }, [budgetItems, budgetCategories]);
+  // Build sets of Monthly Budget items already covered by a Transfer split (e.g., Eric's Mortgage/Utilities, Jeremy's YouTube, Google One, Savings)
+  const splitExactKeys = new Set<string>();
+  const splitWholeCatIds = new Set<string>();
+  const splitAnyCatIds = new Set<string>();
 
-  const categoryMap = useMemo(() => {
-    return budgetCategories.reduce((map, category) => {
-        map[category.id] = category.name;
-        return map;
-    }, {} as Record<string, string>);
-  }, [budgetCategories]);
+  for (const t of transfers) {
+    if (t.type !== 'Transfers') continue;
+    if (!Array.isArray(t.splits)) continue;
+    for (const sp of t.splits) {
+      if (sp.type !== 'expense' || !sp.categoryId) continue;
+      splitAnyCatIds.add(sp.categoryId);
+      const subTrimmed = (sp.budgetItemName || '').trim().toLowerCase();
+      if (!subTrimmed || subTrimmed === 'default') {
+        splitWholeCatIds.add(sp.categoryId);
+      } else {
+        splitExactKeys.add(`${sp.categoryId}::${subTrimmed}`);
+      }
+    }
+  }
 
-  // Surface any Monthly Budget items tagged Wealthsimple PAP/Clearing Acct. that aren't already in PA Payments (Chequing)
-  const unmatchedMonthlyPapItems = useMemo(() => {
-    const papRows = computeMonthlyBudgetRowsByMatcher(
-      budgetCategories,
-      monthlyBudgetItems,
-      [],
-      (pm, { sub }) => !sub?.isWorksheet && isWsPapClearingPaymentMethod(pm)
-    );
+  const isCoveredByTransfer = (categoryId: string, subName?: string) => {
+    if (splitWholeCatIds.has(categoryId)) return true;
+    if (subName) {
+      const normalized = subName.trim().toLowerCase();
+      if (normalized === 'default') return splitWholeCatIds.has(categoryId);
+      return splitExactKeys.has(`${categoryId}::${normalized}`);
+    }
+    return splitAnyCatIds.has(categoryId);
+  };
 
-    const coveredCategoryIds = new Set(
-      currentMonthItems.map(i => i.budgetCategoryId).filter((id): id is string => Boolean(id))
-    );
-    const coveredNames = new Set(
-      currentMonthItems.map(i => (i.description || '').trim().toLowerCase())
-    );
+  const result: ChequingPapRow[] = [];
 
-    // Also ignore items already covered via a Transfer split on Budget Overview
-    const coveredByTransferSplit = new Set<string>();
-    budgetItems
-      .filter(i => i.type === 'Transfers' && !i.isNextMonthView && Array.isArray(i.splits))
-      .forEach(i => {
-        i.splits!.forEach(s => {
-          if (s.categoryId) coveredByTransferSplit.add(s.categoryId);
-          if (s.budgetItemName) coveredByTransferSplit.add(s.budgetItemName.trim().toLowerCase());
+  for (const cat of categories) {
+    if (parentIdsWithChildren.has(cat.id)) continue;
+    if (cat.id === SINKING_FUNDS_CATEGORY_ID) continue;
+    if (DEBT_CATEGORY_NAMES.has(cat.name.trim().toLowerCase())) continue;
+
+    const parentCat = cat.parentId ? catById.get(cat.parentId) : undefined;
+    const budgetItem =
+      monthlyBudgetItems.find(
+        item => item.categoryId === cat.id || item.category === cat.name
+      ) || null;
+    const catPm = resolveCategoryPaymentMethod(cat);
+    const breakdown: BudgetSubItem[] = Array.isArray(budgetItem?.breakdown)
+      ? budgetItem.breakdown
+      : [];
+
+    if (breakdown.length > 0) {
+      for (const sub of breakdown) {
+        if (sub.isWorksheet) continue;
+
+        const effectivePm =
+          sub.paymentMethod && sub.paymentMethod !== 'none' && sub.paymentMethod !== 'undefined'
+            ? sub.paymentMethod
+            : catPm;
+
+        if (!isWsPapClearingPaymentMethod(effectivePm)) continue;
+        if (isCoveredByTransfer(cat.id, sub.name)) continue;
+
+        const isDefaultSub = sub.name === 'Default';
+        const displayName = isDefaultSub ? cat.name : sub.name;
+
+        const matchesSplit = (split: any) => {
+          if (split.categoryId !== cat.id) return false;
+          if (isDefaultSub) {
+            return (
+              split.budgetItemName === 'Default' ||
+              !split.budgetItemName ||
+              split.budgetItemName === cat.name
+            );
+          }
+          return split.budgetItemName === sub.name;
+        };
+
+        const matchingTxs = transactions.filter(tx => tx.splits?.some(matchesSplit));
+
+        const actualSpent = matchingTxs.reduce((sum, tx) => {
+          const splitTotal = tx.splits
+            .filter(matchesSplit)
+            .reduce((s, split) => s + split.amount, 0);
+          return sum + splitTotal;
+        }, 0);
+
+        const budgeted = Number(sub.amount) || 0;
+        if (budgeted <= 0 && actualSpent <= 0) continue;
+
+        const remaining = Math.max(0, budgeted - actualSpent);
+        const isPaid = budgeted > 0 ? actualSpent >= budgeted - 0.005 : matchingTxs.length > 0;
+
+        result.push({
+          id: `${cat.id}::${sub.name}`,
+          name: displayName,
+          rawSubName: sub.name,
+          categoryId: cat.id,
+          categoryName: cat.name,
+          parentName: parentCat?.name || null,
+          budgeted,
+          actualSpent,
+          remaining,
+          isPaid,
+          isSubItem: true,
+          recurring: sub.recurring ?? true,
+          paymentDate: sub.paymentDate || null,
+          notes: sub.notes,
+          categoryObj: cat,
+          budgetItemObj: budgetItem,
+          matchingTransactions: matchingTxs,
         });
+      }
+    } else {
+      if (!isWsPapClearingPaymentMethod(catPm)) continue;
+      if (isCoveredByTransfer(cat.id)) continue;
+
+      const budgeted = Number(budgetItem?.budgeted ?? budgetItem?.amount ?? 0) || 0;
+      const matchingTxs = transactions.filter(tx =>
+        tx.splits?.some(split => split.categoryId === cat.id)
+      );
+      const actualSpent = matchingTxs.reduce((sum, tx) => {
+        const splitTotal = tx.splits
+          .filter(split => split.categoryId === cat.id)
+          .reduce((s, split) => s + split.amount, 0);
+        return sum + splitTotal;
+      }, 0);
+
+      if (budgeted <= 0 && actualSpent <= 0) continue;
+
+      const remaining = Math.max(0, budgeted - actualSpent);
+      const isPaid = budgeted > 0 ? actualSpent >= budgeted - 0.005 : matchingTxs.length > 0;
+
+      result.push({
+        id: cat.id,
+        name: cat.name,
+        categoryId: cat.id,
+        categoryName: cat.name,
+        parentName: parentCat?.name || null,
+        budgeted,
+        actualSpent,
+        remaining,
+        isPaid,
+        isSubItem: false,
+        recurring: true,
+        categoryObj: cat,
+        budgetItemObj: budgetItem,
+        matchingTransactions: matchingTxs,
       });
+    }
+  }
 
-    return papRows.filter(row => {
-      const nameLower = row.name.trim().toLowerCase();
-      const catLower = row.categoryName.trim().toLowerCase();
-      if (coveredNames.has(nameLower) || coveredNames.has(catLower)) return false;
-      if (coveredCategoryIds.has(row.categoryId)) return false;
-      if (coveredByTransferSplit.has(row.categoryId) || coveredByTransferSplit.has(nameLower)) return false;
-      return row.budgeted > 0;
+  return result;
+}
+
+type SortKey = 'name' | 'categoryName' | 'budgeted' | 'actualSpent' | 'remaining';
+
+const formatCurrency = (amount: number) =>
+  new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amount);
+
+function formatLocalMonthDay(dateStr: string): string {
+  const parts = dateStr.split('T')[0].split('-');
+  if (parts.length !== 3) return dateStr;
+  const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+  return format(d, 'MMM d');
+}
+
+function ChequingPapMonthTable({
+  month,
+  transfers,
+  onMutation,
+}: {
+  month: string;
+  transfers: BudgetItem[];
+  onMutation?: () => void;
+}) {
+  const {
+    budgetItems: monthlyBudgetItems,
+    categories,
+    isLoading: isLoadingBudget,
+    updateBudgetItemWithBreakdown,
+  } = useMonthlyBudget(month);
+  const {
+    transactions,
+    accounts,
+    addTransaction,
+    deleteTransaction,
+    isLoading: isLoadingTransactions,
+  } = useTransactions(month);
+  const { toast } = useToast();
+
+  const [sortConfig, setSortConfig] = useState<{
+    key: SortKey;
+    direction: 'ascending' | 'descending';
+  }>({ key: 'name', direction: 'ascending' });
+  const [editingCategory, setEditingCategory] = useState<Category | null>(null);
+  const [isBreakdownOpen, setIsBreakdownOpen] = useState(false);
+  const [busyRowId, setBusyRowId] = useState<string | null>(null);
+
+  const wsPapAccount = useMemo(
+    () => accounts.find(a => isWsPapClearingPaymentMethod(a.name)),
+    [accounts]
+  );
+
+  const rows = useMemo<ChequingPapRow[]>(
+    () => computeChequingPapRows(categories, monthlyBudgetItems, transactions, transfers),
+    [categories, monthlyBudgetItems, transactions, transfers]
+  );
+
+  const sortedRows = useMemo(() => {
+    const copy = [...rows];
+    copy.sort((a, b) => {
+      const aVal = a[sortConfig.key];
+      const bVal = b[sortConfig.key];
+      if (typeof aVal === 'string' && typeof bVal === 'string') {
+        return sortConfig.direction === 'ascending'
+          ? aVal.localeCompare(bVal)
+          : bVal.localeCompare(aVal);
+      }
+      if (aVal < bVal) return sortConfig.direction === 'ascending' ? -1 : 1;
+      if (aVal > bVal) return sortConfig.direction === 'ascending' ? 1 : -1;
+      return 0;
     });
-  }, [budgetCategories, monthlyBudgetItems, currentMonthItems, budgetItems]);
+    return copy;
+  }, [rows, sortConfig]);
 
-  const handleQuickAddMissingPa = async (row: MonthlyAccountBudgetRow) => {
+  const requestSort = (key: SortKey) => {
+    setSortConfig(prev =>
+      prev.key === key && prev.direction === 'ascending'
+        ? { key, direction: 'descending' }
+        : { key, direction: 'ascending' }
+    );
+  };
+
+  const totals = useMemo(() => {
+    return rows.reduce(
+      (acc, r) => {
+        acc.budgeted += r.budgeted;
+        acc.actualSpent += r.actualSpent;
+        acc.remaining += r.remaining;
+        return acc;
+      },
+      { budgeted: 0, actualSpent: 0, remaining: 0 }
+    );
+  }, [rows]);
+
+  const handleTogglePaid = async (row: ChequingPapRow) => {
+    if (busyRowId) return;
     try {
-      setAddingMissingId(row.id);
-      const targetDate = row.paymentDate ? row.paymentDate.split('T')[0] : `${month}-01`;
-      await addBudgetItem({
-        type: 'Pre-Authorized Payments',
-        category: 'N/A',
-        description: row.name,
-        amount: Math.round(row.budgeted * 100) / 100,
-        date: targetDate,
-        frequency: row.recurring ? 'Monthly' : 'One-Time',
-        budgetCategoryId: row.categoryId,
-        completed: false,
+      setBusyRowId(row.id);
+
+      if (!row.isPaid) {
+        const amountToLog = row.remaining > 0 ? row.remaining : row.budgeted;
+        if (amountToLog <= 0) return;
+
+        const todayMonth = format(new Date(), 'yyyy-MM');
+        const txDate =
+          month === todayMonth
+            ? format(new Date(), 'yyyy-MM-dd')
+            : row.paymentDate
+              ? row.paymentDate.split('T')[0]
+              : `${month}-01`;
+
+        await addTransaction({
+          description: row.name,
+          amount: Math.round(amountToLog * 100) / 100,
+          date: txDate,
+          sourceAccountId: wsPapAccount?.id,
+          splits: [
+            {
+              id: generateUUID(),
+              type: 'expense',
+              amount: Math.round(amountToLog * 100) / 100,
+              categoryId: row.categoryId,
+              budgetItemName: row.isSubItem ? row.rawSubName : undefined,
+            },
+          ],
+        });
+        onMutation?.();
+        toast({
+          title: 'Marked as paid',
+          description: `Logged ${formatCurrency(amountToLog)} for ${row.name} from ${WS_PAP_CLEARING_ACCOUNT_NAME}.`,
+        });
+      } else {
+        if (row.matchingTransactions.length === 1) {
+          const tx = row.matchingTransactions[0];
+          await deleteTransaction(tx.id, tx.sourceAccountId);
+          onMutation?.();
+          toast({
+            title: 'Payment unchecked',
+            description: `Removed the logged transaction for ${row.name}.`,
+          });
+        } else {
+          toast({
+            title: 'Multiple transactions found',
+            description: `Manage the individual transactions for ${row.name} in the Transaction Ledger.`,
+          });
+        }
+      }
+    } catch (error) {
+      console.error('Failed to toggle Chequing PAP payment:', error);
+      toast({
+        title: 'Error',
+        description: 'Could not update payment status.',
+        variant: 'destructive',
       });
     } finally {
-      setAddingMissingId(null);
+      setBusyRowId(null);
     }
   };
 
-  const handleEdit = (item: BudgetItem) => {
-    setEditingItem(item);
-    setIsFormOpen(true);
+  const handleOpenEdit = (row: ChequingPapRow) => {
+    setEditingCategory(row.categoryObj);
+    setIsBreakdownOpen(true);
   };
 
-  const handleFormOpenChange = (isOpen: boolean) => {
-    setIsFormOpen(isOpen);
-    if (!isOpen) {
-      setEditingItem(null);
+  const handleSaveBreakdown = async (categoryId: string, breakdown: BudgetSubItem[]) => {
+    try {
+      await updateBudgetItemWithBreakdown(categoryId, breakdown);
+      onMutation?.();
+      toast({
+        title: 'Budget updated',
+        description: 'Your Monthly Budget breakdown has been saved.',
+      });
+    } catch (error) {
+      console.error('Failed to update breakdown:', error);
+      toast({
+        title: 'Error',
+        description: 'Failed to update the budget breakdown.',
+        variant: 'destructive',
+      });
     }
+  };
+
+  const selectedBudgetItem = editingCategory
+    ? monthlyBudgetItems.find(
+        b => b.categoryId === editingCategory.id || b.category === editingCategory.name
+      ) || null
+    : null;
+
+  const isLoading = isLoadingBudget || isLoadingTransactions;
+
+  const SortHeader = ({
+    column,
+    label,
+    className,
+  }: {
+    column: SortKey;
+    label: string;
+    className?: string;
+  }) => {
+    const isSorted = sortConfig.key === column;
+    return (
+      <TableHead className={className}>
+        <Button
+          variant="ghost"
+          size="sm"
+          className={cn('-ml-3 h-8', className?.includes('text-right') && 'ml-0 -mr-3')}
+          onClick={() => requestSort(column)}
+        >
+          {label}
+          <ArrowUpDown
+            className={cn(
+              'ml-1.5 h-3.5 w-3.5 transition-opacity',
+              isSorted ? 'opacity-100' : 'opacity-30'
+            )}
+          />
+        </Button>
+      </TableHead>
+    );
   };
 
   return (
     <>
-      <BudgetForm
-        open={isFormOpen}
-        onOpenChange={handleFormOpenChange}
-        addBudgetItem={addBudgetItem}
-        updateBudgetItem={updateBudgetItem}
-        editingItem={editingItem}
-        month={month}
+      <BudgetBreakdownForm
+        open={isBreakdownOpen}
+        onOpenChange={(open) => {
+          setIsBreakdownOpen(open);
+          if (!open) setEditingCategory(null);
+        }}
+        onSave={handleSaveBreakdown}
+        category={editingCategory}
+        budgetItem={selectedBudgetItem}
+        accounts={accounts}
       />
-      <div className="flex justify-between items-center mb-6 gap-2 no-print">
-        <div className="flex items-center gap-2">
-            <h3 className="text-2xl font-bold font-headline text-primary">PA Payments (Chequing)</h3>
-            <Popover>
-            <PopoverTrigger asChild>
-                <Button variant="ghost" size="icon" className="h-6 w-6 text-muted-foreground hover:text-foreground">
-                <Info className="h-4 w-4" />
-                </Button>
-            </PopoverTrigger>
-            <PopoverContent className="w-80">
-                <p className="text-sm">
-                    Items that will come out of the chequing account this month.
-                </p>
-            </PopoverContent>
-            </Popover>
-        </div>
-        <div className="flex items-center gap-2 flex-wrap">
-            <Button asChild variant="outline" size="sm" className="h-9 text-xs">
-              <Link href="/monthly-budget">
-                Monthly Budget
-                <ExternalLink className="ml-1.5 h-3.5 w-3.5" />
-              </Link>
-            </Button>
-            <AlertDialog>
-              <AlertDialogTrigger asChild>
-                <Button variant="outline" disabled={budgetItems.filter(item => item.type === 'Pre-Authorized Payments').length === 0}>
-                  <RotateCcw className="mr-2 h-4 w-4" />
-                  Monthly Reset
-                </Button>
-              </AlertDialogTrigger>
-              <AlertDialogContent>
-                <AlertDialogHeader>
-                  <AlertDialogTitle>Are you sure?</AlertDialogTitle>
-                  <AlertDialogDescription>
-                    This will uncheck all paid items and advance their dates to the next month based on their frequency. This cannot be undone.
-                  </AlertDialogDescription>
-                </AlertDialogHeader>
-                <AlertDialogFooter>
-                  <AlertDialogCancel>Cancel</AlertDialogCancel>
-                  <AlertDialogAction onClick={() => cycleBudgetItems('Pre-Authorized Payments')} className={cn(buttonVariants({ variant: "default" }))}>
-                    Yes, Reset Payments
-                  </AlertDialogAction>
-                </AlertDialogFooter>
-              </AlertDialogContent>
-            </AlertDialog>
-            <Button onClick={() => setIsFormOpen(true)}>
-            <PlusCircle className="mr-2 h-5 w-5" />
-            Add Budget Item
-            </Button>
+
+      <div className="rounded-lg border bg-card text-card-foreground shadow-sm">
+        <div className="overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-[50px]">Paid</TableHead>
+                <SortHeader column="name" label="Description" />
+                <SortHeader column="categoryName" label="Category" />
+                <SortHeader column="budgeted" label="Budgeted" className="text-right" />
+                <SortHeader column="actualSpent" label="Paid" className="text-right" />
+                <SortHeader column="remaining" label="Remaining" className="text-right" />
+                <TableHead className="w-[70px] text-right no-print">Edit</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {isLoading ? (
+                Array.from({ length: 3 }).map((_, i) => (
+                  <TableRow key={`cheq-pap-skeleton-${i}`}>
+                    <TableCell colSpan={7}>
+                      <Skeleton className="h-8 w-full" />
+                    </TableCell>
+                  </TableRow>
+                ))
+              ) : sortedRows.length > 0 ? (
+                sortedRows.map(row => (
+                  <TableRow
+                    key={row.id}
+                    data-state={row.isPaid ? 'completed' : ''}
+                    className={cn(row.isPaid && 'bg-accent/30 text-muted-foreground')}
+                  >
+                    <TableCell>
+                      <Checkbox
+                        checked={row.isPaid}
+                        disabled={busyRowId === row.id}
+                        onCheckedChange={() => handleTogglePaid(row)}
+                        aria-label={`Mark ${row.name} as paid`}
+                      />
+                    </TableCell>
+                    <TableCell>
+                      <div className={cn('font-medium', row.isPaid && 'line-through')}>
+                        {row.name}
+                      </div>
+                      {(row.paymentDate || row.notes) && (
+                        <div className="flex items-center gap-2 text-xs text-muted-foreground mt-0.5 flex-wrap">
+                          {row.paymentDate && (
+                            <span className="font-medium text-foreground/75">
+                              Due {formatLocalMonthDay(row.paymentDate)}
+                            </span>
+                          )}
+                          {row.notes && (
+                            <span className="line-clamp-1 max-w-[240px]">
+                              {row.paymentDate ? `• ${row.notes}` : row.notes}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span>
+                          {row.parentName
+                            ? `${row.parentName} › ${row.categoryName}`
+                            : row.categoryName}
+                        </span>
+                        {!row.recurring && (
+                          <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                            One-Time
+                          </Badge>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right font-medium">
+                      {formatCurrency(row.budgeted)}
+                    </TableCell>
+                    <TableCell className="text-right text-muted-foreground">
+                      {formatCurrency(row.actualSpent)}
+                    </TableCell>
+                    <TableCell className="text-right font-medium">
+                      {formatCurrency(row.remaining)}
+                    </TableCell>
+                    <TableCell className="text-right no-print">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8"
+                        title={`Edit ${row.categoryName} in Monthly Budget`}
+                        onClick={() => handleOpenEdit(row)}
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))
+              ) : (
+                <TableRow>
+                  <TableCell colSpan={7} className="h-24 text-center text-muted-foreground">
+                    No standalone PA bills assigned to <strong>{WS_PAP_CLEARING_ACCOUNT_NAME}</strong> for
+                    this month.
+                  </TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+            {sortedRows.length > 0 && (
+              <TableFooter>
+                <TableRow>
+                  <TableCell colSpan={3} className="font-semibold text-right">
+                    PA (Chequing) Totals
+                  </TableCell>
+                  <TableCell className="text-right font-semibold">
+                    {formatCurrency(totals.budgeted)}
+                  </TableCell>
+                  <TableCell className="text-right font-semibold">
+                    {formatCurrency(totals.actualSpent)}
+                  </TableCell>
+                  <TableCell className="text-right font-bold">
+                    {formatCurrency(totals.remaining)}
+                  </TableCell>
+                  <TableCell className="no-print" />
+                </TableRow>
+              </TableFooter>
+            )}
+          </Table>
         </div>
       </div>
-      {unmatchedMonthlyPapItems.length > 0 && (
-        <div className="mb-4 rounded-lg border border-amber-300/70 bg-amber-50/70 dark:border-amber-800/60 dark:bg-amber-950/30 p-3.5 text-xs no-print">
-          <div className="flex items-start gap-2">
-            <AlertCircle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-            <div className="flex-1 space-y-2">
-              <div className="font-semibold text-amber-900 dark:text-amber-200">
-                {unmatchedMonthlyPapItems.length} Monthly Budget{' '}
-                {unmatchedMonthlyPapItems.length === 1 ? 'item' : 'items'} assigned to{' '}
-                {WS_PAP_CLEARING_ACCOUNT_NAME} not listed below (
-                {new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(
-                  unmatchedMonthlyPapItems.reduce((s, r) => s + r.budgeted, 0)
-                )}
-                )
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {unmatchedMonthlyPapItems.map(row => (
-                  <div
-                    key={row.id}
-                    className="inline-flex items-center gap-2 rounded-md border bg-background px-2.5 py-1 shadow-xs"
-                  >
-                    <span className="font-medium text-foreground">{row.name}</span>
-                    <span className="text-muted-foreground">
-                      ({row.categoryName}) •{' '}
-                      {new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(row.budgeted)}
-                    </span>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      className="h-6 px-2 text-[11px]"
-                      disabled={addingMissingId === row.id}
-                      onClick={() => handleQuickAddMissingPa(row)}
-                    >
-                      <PlusCircle className="mr-1 h-3 w-3" />
-                      {addingMissingId === row.id ? 'Adding...' : 'Add to PA'}
-                    </Button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
+    </>
+  );
+}
+
+export function PaPaymentsTable({
+  month,
+  currentMonthTransfers = [],
+  nextMonthTransfers = [],
+  wsPapTotalPaChequing = 0,
+  wsPapDebtAllocation = 0,
+  onNavigateTab,
+  onMutation,
+}: {
+  month: string;
+  currentMonthTransfers?: BudgetItem[];
+  nextMonthTransfers?: BudgetItem[];
+  wsPapTotalPaChequing?: number;
+  wsPapDebtAllocation?: number;
+  onNavigateTab?: (tab: string) => void;
+  onMutation?: () => void;
+}) {
+  const baseDate = parse(month + '-01', 'yyyy-MM-dd', new Date());
+  const currentMonthLabel = format(baseDate, 'MMMM');
+  const nextMonthDate = addMonths(baseDate, 1);
+  const nextMonthString = format(nextMonthDate, 'yyyy-MM');
+  const nextMonthLabel = format(nextMonthDate, 'MMMM');
+  const [showOtherOutflows, setShowOtherOutflows] = useState(true);
+
+  const transfersFromWsPap = useMemo(
+    () =>
+      currentMonthTransfers.filter(t => isWsPapClearingPaymentMethod(t.transferFrom)),
+    [currentMonthTransfers]
+  );
+
+  const transfersFromWsPapTotal = useMemo(
+    () => transfersFromWsPap.reduce((sum, t) => sum + t.amount, 0),
+    [transfersFromWsPap]
+  );
+
+  const transfersFromWsPapRemaining = useMemo(
+    () => transfersFromWsPap.filter(t => !t.completed).reduce((sum, t) => sum + t.amount, 0),
+    [transfersFromWsPap]
+  );
+
+  const totalNeededInClearing =
+    wsPapTotalPaChequing + transfersFromWsPapTotal + wsPapDebtAllocation;
+
+  return (
+    <>
+      <div className="flex flex-wrap justify-between items-center mb-6 gap-2 no-print">
+        <div className="flex items-center gap-2">
+          <h3 className="text-2xl font-bold font-headline text-primary flex items-center gap-2">
+            <Clock className="h-5 w-5" />
+            PA Payments (Chequing)
+          </h3>
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6 text-muted-foreground hover:text-foreground"
+              >
+                <Info className="h-4 w-4" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent className="w-80">
+              <p className="text-sm">
+                Automatically lists every Monthly Budget item assigned to{' '}
+                <strong>{WS_PAP_CLEARING_ACCOUNT_NAME}</strong> that isn&apos;t already handled via a
+                Transfer split or the Debt Worksheet. Checking an item as paid logs an expense
+                transaction from {WS_PAP_CLEARING_ACCOUNT_NAME}.
+              </p>
+            </PopoverContent>
+          </Popover>
         </div>
-      )}
+        <div className="flex items-center gap-2 flex-wrap">
+          <Badge variant="secondary" className="text-xs">
+            {WS_PAP_CLEARING_ACCOUNT_NAME}
+          </Badge>
+          <Button asChild variant="outline" size="sm" className="h-8 text-xs">
+            <Link href="/monthly-budget">
+              Open Monthly Budget
+              <ExternalLink className="ml-1.5 h-3.5 w-3.5" />
+            </Link>
+          </Button>
+        </div>
+      </div>
 
       <Tabs defaultValue="current" className="w-full">
         <TabsList className="grid w-full grid-cols-2 bg-secondary/50 mb-6 no-print">
-            <TabsTrigger value="current">{currentMonthLabel}</TabsTrigger>
-            <TabsTrigger value="next">{nextMonthLabel}</TabsTrigger>
+          <TabsTrigger value="current">{currentMonthLabel}</TabsTrigger>
+          <TabsTrigger value="next">{nextMonthLabel}</TabsTrigger>
         </TabsList>
-        <TabsContent value="current">
-            <PaymentsTableContent
-                items={currentMonthItems}
-                isLoading={isLoading}
-                onEdit={handleEdit}
-                onDelete={deleteBudgetItem}
-                onToggleCompleted={toggleBudgetItemCompleted}
-                categoryMap={categoryMap}
-            />
+        <TabsContent value="current" className="space-y-6">
+          <ChequingPapMonthTable
+            month={month}
+            transfers={currentMonthTransfers}
+            onMutation={onMutation}
+          />
+
+          {/* Roll-up of everything else leaving Wealthsimple PAP/Clearing Acct. */}
+          {(transfersFromWsPap.length > 0 || wsPapDebtAllocation > 0) && (
+            <div className="rounded-lg border bg-card/60 shadow-sm overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowOtherOutflows(prev => !prev)}
+                className="w-full px-4 py-3 flex items-center justify-between gap-3 bg-secondary/30 hover:bg-secondary/50 transition-colors text-left"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  {showOtherOutflows ? (
+                    <ChevronDown className="h-4 w-4 text-primary shrink-0" />
+                  ) : (
+                    <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
+                  )}
+                  <div>
+                    <div className="text-sm font-semibold">
+                      Also leaving {WS_PAP_CLEARING_ACCOUNT_NAME} ({currentMonthLabel})
+                    </div>
+                    <div className="text-xs text-muted-foreground">
+                      Transfers ({formatCurrency(transfersFromWsPapTotal)}) &amp; Debt Payments (
+                      {formatCurrency(wsPapDebtAllocation)}) — combined with PA (Chequing) for your{' '}
+                      <strong>{formatCurrency(totalNeededInClearing)}</strong> clearing-account funding target
+                    </div>
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <span className="text-[11px] text-muted-foreground block">Total Needed in Account</span>
+                  <span className="text-base font-bold text-primary">
+                    {formatCurrency(totalNeededInClearing)}
+                  </span>
+                </div>
+              </button>
+
+              {showOtherOutflows && (
+                <div className="p-4 space-y-4">
+                  {/* Transfers leaving WS PAP */}
+                  {transfersFromWsPap.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                          <ArrowRightLeft className="h-3.5 w-3.5" />
+                          Scheduled Transfers &amp; E-Transfers ({transfersFromWsPap.length})
+                        </div>
+                        {onNavigateTab && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 px-2 text-xs text-primary"
+                            onClick={() => onNavigateTab('transfers')}
+                          >
+                            Manage in Transfers →
+                          </Button>
+                        )}
+                      </div>
+                      <div className="rounded-md border bg-background divide-y text-sm">
+                        {transfersFromWsPap.map(t => (
+                          <div
+                            key={t.id}
+                            className={cn(
+                              'px-3 py-2 flex items-center justify-between gap-3',
+                              t.completed && 'text-muted-foreground bg-accent/20'
+                            )}
+                          >
+                            <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                              <span className={cn('font-medium truncate', t.completed && 'line-through')}>
+                                {t.description}
+                              </span>
+                              {t.transferTo && (
+                                <Badge variant="outline" className="text-[10px] font-normal gap-1">
+                                  {t.transferTo.startsWith('E-Transfer:') && (
+                                    <Send className="h-2.5 w-2.5 text-primary" />
+                                  )}
+                                  {t.transferTo}
+                                </Badge>
+                              )}
+                              {t.completed ? (
+                                <Badge variant="secondary" className="text-[10px]">
+                                  Complete
+                                </Badge>
+                              ) : t.scheduled ? (
+                                <Badge variant="outline" className="text-[10px] border-emerald-500/40 text-emerald-600 dark:text-emerald-400">
+                                  Scheduled
+                                </Badge>
+                              ) : null}
+                            </div>
+                            <span className="font-medium shrink-0">{formatCurrency(t.amount)}</span>
+                          </div>
+                        ))}
+                        <div className="px-3 py-2 flex items-center justify-between text-xs font-semibold bg-muted/30">
+                          <span>
+                            Transfers Subtotal ({formatCurrency(transfersFromWsPapRemaining)} remaining)
+                          </span>
+                          <span>{formatCurrency(transfersFromWsPapTotal)}</span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Debt Payments leaving WS PAP */}
+                  {wsPapDebtAllocation > 0 && (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                          <Wallet className="h-3.5 w-3.5" />
+                          Debt Payments (from {WS_PAP_CLEARING_ACCOUNT_NAME})
+                        </div>
+                        {onNavigateTab && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 px-2 text-xs text-primary"
+                            onClick={() => onNavigateTab('debt')}
+                          >
+                            View in Debt →
+                          </Button>
+                        )}
+                      </div>
+                      <div className="rounded-md border bg-background px-3 py-2 flex items-center justify-between text-sm">
+                        <span className="text-muted-foreground">
+                          Monthly Debt Allocation (excluding any CC PAP debts)
+                        </span>
+                        <span className="font-semibold">{formatCurrency(wsPapDebtAllocation)}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Summary reconciliation bar */}
+                  <div className="rounded-md border border-primary/30 bg-primary/5 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-sm">
+                    <div className="text-xs text-muted-foreground">
+                      PA (Chequing) <strong className="text-foreground">{formatCurrency(wsPapTotalPaChequing)}</strong>
+                      {' + '}
+                      Transfers <strong className="text-foreground">{formatCurrency(transfersFromWsPapTotal)}</strong>
+                      {' + '}
+                      Debt <strong className="text-foreground">{formatCurrency(wsPapDebtAllocation)}</strong>
+                    </div>
+                    <div className="font-bold text-primary">
+                      Total Needed: {formatCurrency(totalNeededInClearing)}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </TabsContent>
         <TabsContent value="next">
-             <PaymentsTableContent
-                items={nextMonthItems}
-                isLoading={isLoading}
-                onEdit={handleEdit}
-                onDelete={deleteBudgetItem}
-                onToggleCompleted={toggleBudgetItemCompleted}
-                categoryMap={categoryMap}
-            />
+          <ChequingPapMonthTable
+            month={nextMonthString}
+            transfers={nextMonthTransfers}
+            onMutation={onMutation}
+          />
         </TabsContent>
       </Tabs>
     </>

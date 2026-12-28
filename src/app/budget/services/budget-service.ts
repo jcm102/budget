@@ -52,6 +52,7 @@ export async function getBudgetItems(db: Firestore, selectedMonth: string): Prom
   // Separate base items from one-time overrides
   const baseItems = allItems.filter(item => !item.originalId);
   const overrideItems = allItems.filter(item => !!item.originalId);
+  const baseItemsById = new Map(baseItems.map(item => [item.id, item]));
 
   // A map to track which recurring instances have been overridden
   const overriddenInstances = new Set<string>();
@@ -74,8 +75,18 @@ export async function getBudgetItems(db: Firestore, selectedMonth: string): Prom
           }
 
           if (!override.archived && !override.deleted) {
+              let effectiveSplits = override.splits;
+              if ((!Array.isArray(effectiveSplits) || effectiveSplits.length === 0) && override.originalId) {
+                const lastDash = override.originalId.lastIndexOf('-');
+                const baseId = lastDash > 0 ? override.originalId.slice(0, lastDash) : override.originalId;
+                const baseItem = baseItemsById.get(baseId);
+                if (baseItem && Array.isArray(baseItem.splits) && baseItem.splits.length > 0) {
+                  effectiveSplits = baseItem.splits;
+                }
+              }
               generatedItems.push({
                   ...override,
+                  ...(effectiveSplits ? { splits: effectiveSplits } : {}),
                   isNextMonthView: !isSameMonth(budgetDate, startOfCurrentMonth),
               });
           }

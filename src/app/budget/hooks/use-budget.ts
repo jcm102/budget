@@ -308,7 +308,7 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
           }
 
           if (!paymentMethod) {
-            paymentMethod = 'Libro Chequing';
+            paymentMethod = 'Wealthsimple PAP/Clearing Acct.';
           }
 
           const q = query(collection(db, 'transferees'), where('name', '==', paymentMethod), limit(1));
@@ -316,7 +316,7 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
           if (!snap.empty) {
             sourceAccountId = snap.docs[0].id;
           } else {
-            const fallbackQ = query(collection(db, 'transferees'), where('name', '==', 'Libro Chequing'), limit(1));
+            const fallbackQ = query(collection(db, 'transferees'), where('name', '==', 'Wealthsimple PAP/Clearing Acct.'), limit(1));
             const fallbackSnap = await getDocs(fallbackQ);
             if (!fallbackSnap.empty) {
               sourceAccountId = fallbackSnap.docs[0].id;

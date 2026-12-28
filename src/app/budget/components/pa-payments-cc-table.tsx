@@ -39,6 +39,7 @@ export function isCcPapPaymentMethod(paymentMethod?: string | null): boolean {
 export interface CcPapRow {
   id: string;
   name: string;
+  rawSubName?: string;
   categoryId: string;
   categoryName: string;
   parentName: string | null;
@@ -107,15 +108,26 @@ export function computeCcPapRows(
 
         if (!isCcPapPaymentMethod(effectivePm)) continue;
 
-        const matchingTxs = transactions.filter(tx =>
-          tx.splits?.some(
-            split => split.categoryId === cat.id && split.budgetItemName === sub.name
-          )
-        );
+        const isDefaultSub = sub.name === 'Default';
+        const displayName = isDefaultSub ? cat.name : sub.name;
+
+        const matchesSplit = (split: any) => {
+          if (split.categoryId !== cat.id) return false;
+          if (isDefaultSub) {
+            return (
+              split.budgetItemName === 'Default' ||
+              !split.budgetItemName ||
+              split.budgetItemName === cat.name
+            );
+          }
+          return split.budgetItemName === sub.name;
+        };
+
+        const matchingTxs = transactions.filter(tx => tx.splits?.some(matchesSplit));
 
         const actualSpent = matchingTxs.reduce((sum, tx) => {
           const splitTotal = tx.splits
-            .filter(split => split.categoryId === cat.id && split.budgetItemName === sub.name)
+            .filter(matchesSplit)
             .reduce((s, split) => s + split.amount, 0);
           return sum + splitTotal;
         }, 0);
@@ -126,7 +138,8 @@ export function computeCcPapRows(
 
         result.push({
           id: `${cat.id}::${sub.name}`,
-          name: sub.name,
+          name: displayName,
+          rawSubName: sub.name,
           categoryId: cat.id,
           categoryName: cat.name,
           parentName: parentCat?.name || null,
@@ -278,7 +291,7 @@ function CcPapMonthTable({
         const txDate = month === todayMonth ? format(new Date(), 'yyyy-MM-dd') : `${month}-01`;
 
         await addTransaction({
-          description: row.isSubItem ? row.name : row.categoryName,
+          description: row.name,
           amount: Math.round(amountToLog * 100) / 100,
           date: txDate,
           sourceAccountId: ccPapAccount?.id,
@@ -288,7 +301,7 @@ function CcPapMonthTable({
               type: 'expense',
               amount: Math.round(amountToLog * 100) / 100,
               categoryId: row.categoryId,
-              budgetItemName: row.isSubItem ? row.name : undefined,
+              budgetItemName: row.isSubItem ? row.rawSubName : undefined,
             },
           ],
         });

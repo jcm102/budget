@@ -7,7 +7,7 @@ import { useBudget } from '@/app/budget/hooks/use-budget';
 import { useState, useMemo, useEffect, useCallback } from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { IncomeTable } from '@/app/budget/components/income-table';
-import { PaPaymentsTable } from '@/app/budget/components/pa-payments-table';
+import { PaPaymentsTable, computeChequingPapRows } from '@/app/budget/components/pa-payments-table';
 import { PaPaymentsCcTable, computeCcPapRows, isCcPapPaymentMethod } from '@/app/budget/components/pa-payments-cc-table';
 import { SpendingBudgetTable, computeSpendingBudgetRows } from '@/app/budget/components/spending-budget-table';
 import { TransfersTable } from '@/app/budget/components/transfers-table';
@@ -213,42 +213,54 @@ export default function BudgetPage() {
   const totalReceivedIncome = currentMonthIncomeItems
     .filter(i => i.completed)
     .reduce((acc, i) => acc + i.amount, 0);
-  const totalDebtPayments = budgetItems.filter(i => i.type === 'Debt Payments' && !i.isNextMonthView).reduce((acc, i) => acc + i.amount, 0);
+  const currentMonthDebtItems = budgetItems.filter(i => i.type === 'Debt Payments' && !i.isNextMonthView);
+  const totalDebtPayments = currentMonthDebtItems.reduce((acc, i) => acc + i.amount, 0);
+  const ccPapDebtPayments = currentMonthDebtItems
+    .filter(i => isCcPapPaymentMethod((i as any).paymentMethod))
+    .reduce((acc, i) => acc + i.amount, 0);
 
-  const currentMonthTransfers = budgetItems.filter(i => i.type === 'Transfers' && !i.isNextMonthView);
+  const currentMonthTransfers = useMemo(
+    () => budgetItems.filter(i => i.type === 'Transfers' && !i.isNextMonthView),
+    [budgetItems]
+  );
+  const nextMonthTransfers = useMemo(
+    () => budgetItems.filter(i => i.type === 'Transfers' && i.isNextMonthView),
+    [budgetItems]
+  );
   const totalTransfers = currentMonthTransfers.reduce((acc, i) => acc + i.amount, 0);
   const remainingTransfers = currentMonthTransfers
     .filter(i => !i.completed)
     .reduce((acc, i) => acc + i.amount, 0);
 
-  const { totalPaChequing, remainingPAPayments } = useMemo(() => {
-    const catById = new Map(budgetCategories.map(c => [c.id, c]));
-    const isLinkedToCcPap = (categoryId?: string | null) => {
-      if (!categoryId) return false;
-      let current = catById.get(categoryId);
-      let guard = 0;
-      while (current && guard < 10) {
-        if (current.paymentMethod && current.paymentMethod !== 'none' && current.paymentMethod !== 'undefined') {
-          return isCcPapPaymentMethod(current.paymentMethod);
-        }
-        current = current.parentId ? catById.get(current.parentId) : undefined;
-        guard++;
-      }
-      return false;
-    };
+  const wsPapTransfersTotal = useMemo(
+    () =>
+      currentMonthTransfers
+        .filter(i => isWsPapClearingAccount(i.transferFrom))
+        .reduce((acc, i) => acc + i.amount, 0),
+    [currentMonthTransfers]
+  );
 
-    const chequingItems = budgetItems.filter(
-      i =>
-        i.type === 'Pre-Authorized Payments' &&
-        !i.isNextMonthView &&
-        !isLinkedToCcPap(i.budgetCategoryId)
-    );
+  const chequingPapRows = useMemo(
+    () => computeChequingPapRows(budgetCategories, monthlyBudgetItems, monthTransactions, currentMonthTransfers),
+    [budgetCategories, monthlyBudgetItems, monthTransactions, currentMonthTransfers]
+  );
 
+  const { totalPaChequing, remainingPAPayments, paChequingPreviewText } = useMemo(() => {
+    const planned = chequingPapRows.reduce((acc, row) => acc + row.budgeted, 0);
+    const remaining = chequingPapRows.reduce((acc, row) => acc + row.remaining, 0);
+    const names = chequingPapRows.map(r => r.name);
+    const preview =
+      names.length === 0
+        ? null
+        : names.length <= 2
+          ? names.join(', ')
+          : `${names.slice(0, 2).join(', ')} +${names.length - 2} more`;
     return {
-      totalPaChequing: chequingItems.reduce((acc, i) => acc + i.amount, 0),
-      remainingPAPayments: chequingItems.filter(i => !i.completed).reduce((acc, i) => acc + i.amount, 0),
+      totalPaChequing: planned,
+      remainingPAPayments: remaining,
+      paChequingPreviewText: preview,
     };
-  }, [budgetItems, budgetCategories]);
+  }, [chequingPapRows]);
 
   const ccPapRows = useMemo(
     () => computeCcPapRows(budgetCategories, monthlyBudgetItems, monthTransactions),
@@ -333,11 +345,14 @@ export default function BudgetPage() {
   const additionalSinkingFundsMonthly = Math.max(0, sinkingFundsMonthly - sinkingFundsTransferAmount);
 
   const effectiveDebtAllocation = availableDebtBudget > 0 ? availableDebtBudget : totalDebtPayments;
+  // Exclude any Debt already paid via Wealthsimple (CC PAP) so it is never double-counted in WS PAP or Spending
+  const wsPapDebtAllocation = Math.max(0, effectiveDebtAllocation - ccPapDebtPayments);
+  const wsPapClearingPlannedTotal = totalPaChequing + wsPapTransfersTotal + wsPapDebtAllocation;
 
   const plannedWealthsimpleSpending = useMemo(() => {
     return (
       totalIncome -
-      effectiveDebtAllocation -
+      wsPapDebtAllocation -
       totalPaChequing -
       totalPaCcPayments -
       totalTransfers -
@@ -345,7 +360,7 @@ export default function BudgetPage() {
     );
   }, [
     totalIncome,
-    effectiveDebtAllocation,
+    wsPapDebtAllocation,
     totalPaChequing,
     totalPaCcPayments,
     totalTransfers,
@@ -481,6 +496,14 @@ export default function BudgetPage() {
                                     <span className="text-lg font-semibold leading-tight block text-primary">{formatCurrency(remainingPAPayments)}</span>
                                 </div>
                             </div>
+                            {paChequingPreviewText && (
+                                <span
+                                    className="text-[11px] text-muted-foreground block mt-1 truncate"
+                                    title={chequingPapRows.map(r => `${r.name}: ${formatCurrency(r.budgeted)}`).join('\n')}
+                                >
+                                    {chequingPapRows.length} from Monthly Budget: {paChequingPreviewText}
+                                </span>
+                            )}
                         </button>
                         <button
                             type="button"
@@ -596,8 +619,13 @@ export default function BudgetPage() {
                              let spendingBudgetNote: { text: string; isOver: boolean } | null = null;
 
                              if (isWsPapClearingAccount(account.name)) {
-                                 plannedTarget = totalPaChequing;
-                                 plannedSourceLabel = `PA (Chequing) • ${formatCurrency(remainingPAPayments)} remaining`;
+                                 plannedTarget = wsPapClearingPlannedTotal;
+                                 const parts = [
+                                     `PA ${formatCurrency(totalPaChequing)}`,
+                                     wsPapTransfersTotal > 0 ? `Transfers ${formatCurrency(wsPapTransfersTotal)}` : null,
+                                     wsPapDebtAllocation > 0 ? `Debt ${formatCurrency(wsPapDebtAllocation)}` : null,
+                                 ].filter(Boolean);
+                                 plannedSourceLabel = parts.join(' • ');
                              } else if (isCcPapPaymentMethod(account.name)) {
                                  plannedTarget = totalPaCcPayments;
                                  plannedSourceLabel = `PA (CC) • ${ccPapRows.length} Monthly Budget ${ccPapRows.length === 1 ? 'item' : 'items'}`;
@@ -730,7 +758,15 @@ export default function BudgetPage() {
                     <DebtPaymentsTable month={selectedMonthString} onMutation={handleRefreshAll} />
                 </TabsContent>
                 <TabsContent value="pa">
-                    <PaPaymentsTable month={selectedMonthString} onMutation={handleRefreshAll} />
+                    <PaPaymentsTable
+                        month={selectedMonthString}
+                        currentMonthTransfers={currentMonthTransfers}
+                        nextMonthTransfers={nextMonthTransfers}
+                        wsPapTotalPaChequing={totalPaChequing}
+                        wsPapDebtAllocation={wsPapDebtAllocation}
+                        onNavigateTab={setActiveTab}
+                        onMutation={handleRefreshAll}
+                    />
                 </TabsContent>
                 <TabsContent value="pa-cc">
                     <PaPaymentsCcTable month={selectedMonthString} onMutation={handleRefreshAll} />
@@ -752,7 +788,7 @@ export default function BudgetPage() {
 
       {selectedMonthString === format(new Date(), 'yyyy-MM') && (
         <PendingPaymentsModal
-          budgetItems={budgetItems}
+          budgetItems={budgetItems.filter(i => i.type !== 'Pre-Authorized Payments')}
           onMarkPaid={async (id) => {
             await toggleBudgetItemCompleted(id, false);
           }}
