@@ -2,13 +2,14 @@
 
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
-import { RefreshCw, Printer, Banknote, Wallet, Clock, ArrowRightLeft, ChevronLeft, ChevronRight, SlidersHorizontal, CreditCard, PiggyBank } from 'lucide-react';
+import { RefreshCw, Printer, Banknote, Wallet, Clock, ArrowRightLeft, ChevronLeft, ChevronRight, SlidersHorizontal, CreditCard, PiggyBank, ShoppingBag, ExternalLink } from 'lucide-react';
 import { useBudget } from '@/app/budget/hooks/use-budget';
 import { useState, useMemo, useEffect, useCallback } from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { IncomeTable } from '@/app/budget/components/income-table';
 import { PaPaymentsTable } from '@/app/budget/components/pa-payments-table';
 import { PaPaymentsCcTable, computeCcPapRows, isCcPapPaymentMethod } from '@/app/budget/components/pa-payments-cc-table';
+import { SpendingBudgetTable, computeSpendingBudgetRows } from '@/app/budget/components/spending-budget-table';
 import { TransfersTable } from '@/app/budget/components/transfers-table';
 import { Skeleton } from '@/components/ui/skeleton';
 import { DebtPaymentsTable } from '@/app/budget/components/debt-payments-table';
@@ -213,9 +214,14 @@ export default function BudgetPage() {
     .filter(i => i.completed)
     .reduce((acc, i) => acc + i.amount, 0);
   const totalDebtPayments = budgetItems.filter(i => i.type === 'Debt Payments' && !i.isNextMonthView).reduce((acc, i) => acc + i.amount, 0);
-  const totalTransfers = budgetItems.filter(i => i.type === 'Transfers' && !i.isNextMonthView).reduce((acc, i) => acc + i.amount, 0);
 
-  const remainingPAPayments = useMemo(() => {
+  const currentMonthTransfers = budgetItems.filter(i => i.type === 'Transfers' && !i.isNextMonthView);
+  const totalTransfers = currentMonthTransfers.reduce((acc, i) => acc + i.amount, 0);
+  const remainingTransfers = currentMonthTransfers
+    .filter(i => !i.completed)
+    .reduce((acc, i) => acc + i.amount, 0);
+
+  const { totalPaChequing, remainingPAPayments } = useMemo(() => {
     const catById = new Map(budgetCategories.map(c => [c.id, c]));
     const isLinkedToCcPap = (categoryId?: string | null) => {
       if (!categoryId) return false;
@@ -231,20 +237,44 @@ export default function BudgetPage() {
       return false;
     };
 
-    return budgetItems
-      .filter(
-        i =>
-          i.type === 'Pre-Authorized Payments' &&
-          !i.completed &&
-          !i.isNextMonthView &&
-          !isLinkedToCcPap(i.budgetCategoryId)
-      )
-      .reduce((acc, i) => acc + i.amount, 0);
+    const chequingItems = budgetItems.filter(
+      i =>
+        i.type === 'Pre-Authorized Payments' &&
+        !i.isNextMonthView &&
+        !isLinkedToCcPap(i.budgetCategoryId)
+    );
+
+    return {
+      totalPaChequing: chequingItems.reduce((acc, i) => acc + i.amount, 0),
+      remainingPAPayments: chequingItems.filter(i => !i.completed).reduce((acc, i) => acc + i.amount, 0),
+    };
   }, [budgetItems, budgetCategories]);
 
-  const remainingPaCcPayments = useMemo(() => {
-    const ccRows = computeCcPapRows(budgetCategories, monthlyBudgetItems, monthTransactions);
-    return ccRows.reduce((acc, row) => acc + row.remaining, 0);
+  const ccPapRows = useMemo(
+    () => computeCcPapRows(budgetCategories, monthlyBudgetItems, monthTransactions),
+    [budgetCategories, monthlyBudgetItems, monthTransactions]
+  );
+
+  const { totalPaCcPayments, remainingPaCcPayments, paCcPreviewText } = useMemo(() => {
+    const planned = ccPapRows.reduce((acc, row) => acc + row.budgeted, 0);
+    const remaining = ccPapRows.reduce((acc, row) => acc + row.remaining, 0);
+    const names = ccPapRows.map(r => r.name);
+    const preview =
+      names.length === 0
+        ? null
+        : names.length <= 2
+          ? names.join(', ')
+          : `${names.slice(0, 2).join(', ')} +${names.length - 2} more`;
+    return {
+      totalPaCcPayments: planned,
+      remainingPaCcPayments: remaining,
+      paCcPreviewText: preview,
+    };
+  }, [ccPapRows]);
+
+  const wsSpendingBudgetedTotal = useMemo(() => {
+    const rows = computeSpendingBudgetRows(budgetCategories, monthlyBudgetItems, monthTransactions, 'ws-spending');
+    return rows.reduce((sum, r) => sum + r.budgeted, 0);
   }, [budgetCategories, monthlyBudgetItems, monthTransactions]);
 
   const { sinkingFundsMonthly, sinkingFundsItemsSavedTotal } = useMemo(() => {
@@ -308,16 +338,16 @@ export default function BudgetPage() {
     return (
       totalIncome -
       effectiveDebtAllocation -
-      remainingPAPayments -
-      remainingPaCcPayments -
+      totalPaChequing -
+      totalPaCcPayments -
       totalTransfers -
       additionalSinkingFundsMonthly
     );
   }, [
     totalIncome,
     effectiveDebtAllocation,
-    remainingPAPayments,
-    remainingPaCcPayments,
+    totalPaChequing,
+    totalPaCcPayments,
     totalTransfers,
     additionalSinkingFundsMonthly,
   ]);
@@ -367,7 +397,13 @@ export default function BudgetPage() {
           </Button>
         </div>
 
-        <div className="flex gap-2">
+        <div className="flex gap-2 flex-wrap">
+            <Button asChild variant="outline">
+                <Link href="/monthly-budget">
+                    Monthly Budget
+                    <ExternalLink className="ml-2 h-4 w-4" />
+                </Link>
+            </Button>
             <Button variant="outline" onClick={handleRefreshAll}>
                 <RefreshCw className="mr-2 h-4 w-4" />
                 Refresh
@@ -434,8 +470,17 @@ export default function BudgetPage() {
                                 activeTab === 'pa' && 'border-primary/60 ring-1 ring-primary/20'
                             )}
                         >
-                            <h4 className="text-sm text-muted-foreground">Remaining PA (Chequing)</h4>
-                            <p className="text-2xl font-semibold mt-1">{formatCurrency(remainingPAPayments)}</p>
+                            <h4 className="text-sm text-muted-foreground">PA Payments (Chequing)</h4>
+                            <div className="grid grid-cols-2 gap-2 mt-1.5">
+                                <div>
+                                    <span className="text-[11px] text-muted-foreground block">Planned</span>
+                                    <span className="text-lg font-semibold leading-tight block">{formatCurrency(totalPaChequing)}</span>
+                                </div>
+                                <div>
+                                    <span className="text-[11px] text-muted-foreground block">Remaining</span>
+                                    <span className="text-lg font-semibold leading-tight block text-primary">{formatCurrency(remainingPAPayments)}</span>
+                                </div>
+                            </div>
                         </button>
                         <button
                             type="button"
@@ -445,8 +490,25 @@ export default function BudgetPage() {
                                 activeTab === 'pa-cc' && 'border-primary/60 ring-1 ring-primary/20'
                             )}
                         >
-                            <h4 className="text-sm text-muted-foreground">Remaining PA (CC)</h4>
-                            <p className="text-2xl font-semibold mt-1">{formatCurrency(remainingPaCcPayments)}</p>
+                            <h4 className="text-sm text-muted-foreground">PA Payments (CC)</h4>
+                            <div className="grid grid-cols-2 gap-2 mt-1.5">
+                                <div>
+                                    <span className="text-[11px] text-muted-foreground block">Planned</span>
+                                    <span className="text-lg font-semibold leading-tight block">{formatCurrency(totalPaCcPayments)}</span>
+                                </div>
+                                <div>
+                                    <span className="text-[11px] text-muted-foreground block">Remaining</span>
+                                    <span className="text-lg font-semibold leading-tight block text-primary">{formatCurrency(remainingPaCcPayments)}</span>
+                                </div>
+                            </div>
+                            {paCcPreviewText && (
+                                <span
+                                    className="text-[11px] text-muted-foreground block mt-1 truncate"
+                                    title={ccPapRows.map(r => `${r.name}: ${formatCurrency(r.budgeted)}`).join('\n')}
+                                >
+                                    {ccPapRows.length} from Monthly Budget: {paCcPreviewText}
+                                </span>
+                            )}
                         </button>
                         <button
                             type="button"
@@ -457,9 +519,18 @@ export default function BudgetPage() {
                             )}
                         >
                             <h4 className="text-sm text-muted-foreground">Total Transfers</h4>
-                            <p className="text-2xl font-semibold mt-1">{formatCurrency(totalTransfers)}</p>
+                            <div className="grid grid-cols-2 gap-2 mt-1.5">
+                                <div>
+                                    <span className="text-[11px] text-muted-foreground block">Planned</span>
+                                    <span className="text-lg font-semibold leading-tight block">{formatCurrency(totalTransfers)}</span>
+                                </div>
+                                <div>
+                                    <span className="text-[11px] text-muted-foreground block">Remaining</span>
+                                    <span className="text-lg font-semibold leading-tight block text-primary">{formatCurrency(remainingTransfers)}</span>
+                                </div>
+                            </div>
                             {sinkingFundsTransferAmount > 0 && (
-                                <span className="text-[11px] text-muted-foreground block mt-0.5">
+                                <span className="text-[11px] text-muted-foreground block mt-1">
                                     Includes {formatCurrency(sinkingFundsTransferAmount)} Sinking Funds
                                 </span>
                             )}
@@ -522,16 +593,27 @@ export default function BudgetPage() {
 
                              let plannedTarget: number | null = null;
                              let plannedSourceLabel: string | null = null;
+                             let spendingBudgetNote: { text: string; isOver: boolean } | null = null;
 
                              if (isWsPapClearingAccount(account.name)) {
-                                 plannedTarget = remainingPAPayments;
-                                 plannedSourceLabel = 'Remaining PA (Chequing)';
+                                 plannedTarget = totalPaChequing;
+                                 plannedSourceLabel = `PA (Chequing) • ${formatCurrency(remainingPAPayments)} remaining`;
                              } else if (isCcPapPaymentMethod(account.name)) {
-                                 plannedTarget = remainingPaCcPayments;
-                                 plannedSourceLabel = 'Remaining PA (CC)';
+                                 plannedTarget = totalPaCcPayments;
+                                 plannedSourceLabel = `PA (CC) • ${ccPapRows.length} Monthly Budget ${ccPapRows.length === 1 ? 'item' : 'items'}`;
                              } else if (isWsSpendingAccount(account.name)) {
                                  plannedTarget = plannedWealthsimpleSpending;
                                  plannedSourceLabel = 'Left after Debt, PA, Transfers & Sinking Funds';
+                                 if (wsSpendingBudgetedTotal > 0) {
+                                     const diff = plannedWealthsimpleSpending - wsSpendingBudgetedTotal;
+                                     spendingBudgetNote = {
+                                         text:
+                                             diff < -0.005
+                                                 ? `Monthly Budget: ${formatCurrency(wsSpendingBudgetedTotal)} (Over by ${formatCurrency(Math.abs(diff))})`
+                                                 : `Monthly Budget: ${formatCurrency(wsSpendingBudgetedTotal)} (${formatCurrency(diff)} buffer)`,
+                                         isOver: diff < -0.005,
+                                     };
+                                 }
                              } else if (isWsSinkingFundsAccount(account.name) && Math.abs(balance) <= 0.005 && sinkingFundsItemsSavedTotal > 0) {
                                  plannedTarget = sinkingFundsItemsSavedTotal;
                                  plannedSourceLabel = 'Total Saved in Sinking Funds';
@@ -567,6 +649,18 @@ export default function BudgetPage() {
                                                          {plannedSourceLabel}
                                                      </span>
                                                  )}
+                                                 {spendingBudgetNote && (
+                                                     <span
+                                                         className={cn(
+                                                             'text-[11px] font-medium block mt-0.5',
+                                                             spendingBudgetNote.isOver
+                                                                 ? 'text-destructive'
+                                                                 : 'text-emerald-600 dark:text-emerald-400'
+                                                         )}
+                                                     >
+                                                         {spendingBudgetNote.text}
+                                                     </span>
+                                                 )}
                                              </div>
                                          ) : showActualAndBook ? (
                                              <div className="grid grid-cols-2 gap-4 mt-2">
@@ -585,6 +679,18 @@ export default function BudgetPage() {
                                                  {plannedTarget !== null && (
                                                      <span className="text-[11px] text-muted-foreground block mt-0.5">
                                                          Planned: {formatCurrency(plannedTarget)}
+                                                     </span>
+                                                 )}
+                                                 {spendingBudgetNote && (
+                                                     <span
+                                                         className={cn(
+                                                             'text-[11px] font-medium block mt-0.5',
+                                                             spendingBudgetNote.isOver
+                                                                 ? 'text-destructive'
+                                                                 : 'text-emerald-600 dark:text-emerald-400'
+                                                         )}
+                                                     >
+                                                         {spendingBudgetNote.text}
                                                      </span>
                                                  )}
                                              </div>
@@ -607,12 +713,13 @@ export default function BudgetPage() {
              />
 
               <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-                <TabsList className="grid w-full grid-cols-2 sm:grid-cols-5 bg-secondary/50 mb-6 no-print h-auto">
-                    <TabsTrigger value="income" className="py-2"><Banknote className="mr-2 h-4 w-4"/>Income</TabsTrigger>
-                    <TabsTrigger value="debt" className="py-2"><Wallet className="mr-2 h-4 w-4"/>Debt Payments</TabsTrigger>
-                    <TabsTrigger value="pa" className="py-2"><Clock className="mr-2 h-4 w-4"/>PA Payments (Chequing)</TabsTrigger>
-                    <TabsTrigger value="pa-cc" className="py-2"><CreditCard className="mr-2 h-4 w-4"/>PA Payments CC</TabsTrigger>
-                    <TabsTrigger value="transfers" className="py-2"><ArrowRightLeft className="mr-2 h-4 w-4"/>Transfers</TabsTrigger>
+                <TabsList className="grid w-full grid-cols-2 sm:grid-cols-6 bg-secondary/50 mb-6 no-print h-auto">
+                    <TabsTrigger value="income" className="py-2"><Banknote className="mr-1.5 h-4 w-4"/>Income</TabsTrigger>
+                    <TabsTrigger value="debt" className="py-2"><Wallet className="mr-1.5 h-4 w-4"/>Debt</TabsTrigger>
+                    <TabsTrigger value="pa" className="py-2"><Clock className="mr-1.5 h-4 w-4"/>PA (Chequing)</TabsTrigger>
+                    <TabsTrigger value="pa-cc" className="py-2"><CreditCard className="mr-1.5 h-4 w-4"/>PA (CC)</TabsTrigger>
+                    <TabsTrigger value="transfers" className="py-2"><ArrowRightLeft className="mr-1.5 h-4 w-4"/>Transfers</TabsTrigger>
+                    <TabsTrigger value="spending" className="py-2"><ShoppingBag className="mr-1.5 h-4 w-4"/>Spending</TabsTrigger>
                 </TabsList>
                 
                 <TabsContent value="income">
@@ -631,6 +738,13 @@ export default function BudgetPage() {
                 <TabsContent value="transfers">
                     <h3 className="text-2xl font-bold font-headline text-primary mb-6">Transfers</h3>
                     <TransfersTable month={selectedMonthString} onMutation={handleRefreshAll} />
+                </TabsContent>
+                <TabsContent value="spending">
+                    <SpendingBudgetTable
+                        month={selectedMonthString}
+                        availableForSpending={plannedWealthsimpleSpending}
+                        onMutation={handleRefreshAll}
+                    />
                 </TabsContent>
             </Tabs>
         </div>

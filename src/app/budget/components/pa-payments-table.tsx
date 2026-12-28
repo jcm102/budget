@@ -1,8 +1,9 @@
 'use client';
 
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo } from 'react';
+import Link from 'next/link';
 import { format, parse, addMonths } from 'date-fns';
-import { Pencil, Trash2, PlusCircle, Repeat, Info, ChevronsUpDown, ArrowUpDown, RotateCcw } from 'lucide-react';
+import { Pencil, Trash2, PlusCircle, Repeat, Info, ArrowUpDown, RotateCcw, AlertCircle, ExternalLink } from 'lucide-react';
 import type { BudgetItem, Category } from '@/types';
 import {
   Table,
@@ -48,6 +49,12 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useMonthlyBudget } from '@/app/monthly-budget/hooks/use-monthly-budget';
 import { isCcPapPaymentMethod } from '@/app/budget/components/pa-payments-cc-table';
+import {
+  computeMonthlyBudgetRowsByMatcher,
+  isWsPapClearingPaymentMethod,
+  WS_PAP_CLEARING_ACCOUNT_NAME,
+  type MonthlyAccountBudgetRow,
+} from '@/app/budget/components/spending-budget-table';
 
 type SortConfig = {
     key: keyof BudgetItem;
@@ -278,9 +285,10 @@ function PaymentsTableContent({ items, isLoading, onEdit, onDelete, onToggleComp
 
 export function PaPaymentsTable({ month, onMutation }: { month: string, onMutation?: () => void }) {
   const { budgetItems, addBudgetItem, updateBudgetItem, deleteBudgetItem, toggleBudgetItemCompleted, cycleBudgetItems, isLoading } = useBudget(month, onMutation);
-  const { categories: budgetCategories } = useMonthlyBudget();
+  const { categories: budgetCategories, budgetItems: monthlyBudgetItems } = useMonthlyBudget(month);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<BudgetItem | null>(null);
+  const [addingMissingId, setAddingMissingId] = useState<string | null>(null);
 
   const currentMonthLabel = format(parse(month + '-01', 'yyyy-MM-dd', new Date()), 'MMMM');
   const nextMonthLabel = format(addMonths(parse(month + '-01', 'yyyy-MM-dd', new Date()), 1), 'MMMM');
@@ -316,6 +324,62 @@ export function PaPaymentsTable({ month, onMutation }: { month: string, onMutati
         return map;
     }, {} as Record<string, string>);
   }, [budgetCategories]);
+
+  // Surface any Monthly Budget items tagged Wealthsimple PAP/Clearing Acct. that aren't already in PA Payments (Chequing)
+  const unmatchedMonthlyPapItems = useMemo(() => {
+    const papRows = computeMonthlyBudgetRowsByMatcher(
+      budgetCategories,
+      monthlyBudgetItems,
+      [],
+      (pm, { sub }) => !sub?.isWorksheet && isWsPapClearingPaymentMethod(pm)
+    );
+
+    const coveredCategoryIds = new Set(
+      currentMonthItems.map(i => i.budgetCategoryId).filter((id): id is string => Boolean(id))
+    );
+    const coveredNames = new Set(
+      currentMonthItems.map(i => (i.description || '').trim().toLowerCase())
+    );
+
+    // Also ignore items already covered via a Transfer split on Budget Overview
+    const coveredByTransferSplit = new Set<string>();
+    budgetItems
+      .filter(i => i.type === 'Transfers' && !i.isNextMonthView && Array.isArray(i.splits))
+      .forEach(i => {
+        i.splits!.forEach(s => {
+          if (s.categoryId) coveredByTransferSplit.add(s.categoryId);
+          if (s.budgetItemName) coveredByTransferSplit.add(s.budgetItemName.trim().toLowerCase());
+        });
+      });
+
+    return papRows.filter(row => {
+      const nameLower = row.name.trim().toLowerCase();
+      const catLower = row.categoryName.trim().toLowerCase();
+      if (coveredNames.has(nameLower) || coveredNames.has(catLower)) return false;
+      if (coveredCategoryIds.has(row.categoryId)) return false;
+      if (coveredByTransferSplit.has(row.categoryId) || coveredByTransferSplit.has(nameLower)) return false;
+      return row.budgeted > 0;
+    });
+  }, [budgetCategories, monthlyBudgetItems, currentMonthItems, budgetItems]);
+
+  const handleQuickAddMissingPa = async (row: MonthlyAccountBudgetRow) => {
+    try {
+      setAddingMissingId(row.id);
+      const targetDate = row.paymentDate ? row.paymentDate.split('T')[0] : `${month}-01`;
+      await addBudgetItem({
+        type: 'Pre-Authorized Payments',
+        category: 'N/A',
+        description: row.name,
+        amount: Math.round(row.budgeted * 100) / 100,
+        date: targetDate,
+        frequency: row.recurring ? 'Monthly' : 'One-Time',
+        budgetCategoryId: row.categoryId,
+        completed: false,
+      });
+    } finally {
+      setAddingMissingId(null);
+    }
+  };
 
   const handleEdit = (item: BudgetItem) => {
     setEditingItem(item);
@@ -355,7 +419,13 @@ export function PaPaymentsTable({ month, onMutation }: { month: string, onMutati
             </PopoverContent>
             </Popover>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+            <Button asChild variant="outline" size="sm" className="h-9 text-xs">
+              <Link href="/monthly-budget">
+                Monthly Budget
+                <ExternalLink className="ml-1.5 h-3.5 w-3.5" />
+              </Link>
+            </Button>
             <AlertDialog>
               <AlertDialogTrigger asChild>
                 <Button variant="outline" disabled={budgetItems.filter(item => item.type === 'Pre-Authorized Payments').length === 0}>
@@ -384,6 +454,50 @@ export function PaPaymentsTable({ month, onMutation }: { month: string, onMutati
             </Button>
         </div>
       </div>
+      {unmatchedMonthlyPapItems.length > 0 && (
+        <div className="mb-4 rounded-lg border border-amber-300/70 bg-amber-50/70 dark:border-amber-800/60 dark:bg-amber-950/30 p-3.5 text-xs no-print">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div className="flex-1 space-y-2">
+              <div className="font-semibold text-amber-900 dark:text-amber-200">
+                {unmatchedMonthlyPapItems.length} Monthly Budget{' '}
+                {unmatchedMonthlyPapItems.length === 1 ? 'item' : 'items'} assigned to{' '}
+                {WS_PAP_CLEARING_ACCOUNT_NAME} not listed below (
+                {new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(
+                  unmatchedMonthlyPapItems.reduce((s, r) => s + r.budgeted, 0)
+                )}
+                )
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {unmatchedMonthlyPapItems.map(row => (
+                  <div
+                    key={row.id}
+                    className="inline-flex items-center gap-2 rounded-md border bg-background px-2.5 py-1 shadow-xs"
+                  >
+                    <span className="font-medium text-foreground">{row.name}</span>
+                    <span className="text-muted-foreground">
+                      ({row.categoryName}) •{' '}
+                      {new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(row.budgeted)}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="h-6 px-2 text-[11px]"
+                      disabled={addingMissingId === row.id}
+                      onClick={() => handleQuickAddMissingPa(row)}
+                    >
+                      <PlusCircle className="mr-1 h-3 w-3" />
+                      {addingMissingId === row.id ? 'Adding...' : 'Add to PA'}
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <Tabs defaultValue="current" className="w-full">
         <TabsList className="grid w-full grid-cols-2 bg-secondary/50 mb-6 no-print">
             <TabsTrigger value="current">{currentMonthLabel}</TabsTrigger>

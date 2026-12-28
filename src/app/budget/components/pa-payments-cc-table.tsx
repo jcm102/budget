@@ -1,8 +1,9 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import Link from 'next/link';
 import { format, parse, addMonths } from 'date-fns';
-import { ArrowUpDown, CreditCard, Info, Pencil } from 'lucide-react';
+import { ArrowUpDown, CreditCard, ExternalLink, Info, Pencil } from 'lucide-react';
 import type { BudgetSubItem, Category, MonthlyBudgetItem, Transaction } from '@/types';
 import {
   Table,
@@ -572,9 +573,17 @@ export function PaPaymentsCcTable({
             </PopoverContent>
           </Popover>
         </div>
-        <Badge variant="secondary" className="text-xs">
-          {CC_PAP_ACCOUNT_NAME}
-        </Badge>
+        <div className="flex items-center gap-2 flex-wrap">
+          <Badge variant="secondary" className="text-xs">
+            {CC_PAP_ACCOUNT_NAME}
+          </Badge>
+          <Button asChild variant="outline" size="sm" className="h-8 text-xs">
+            <Link href="/monthly-budget">
+              Open Monthly Budget
+              <ExternalLink className="ml-1.5 h-3.5 w-3.5" />
+            </Link>
+          </Button>
+        </div>
       </div>
 
       <Tabs defaultValue="current" className="w-full">
