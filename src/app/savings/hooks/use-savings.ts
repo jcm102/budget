@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { format } from 'date-fns';
 import type { SavingsItem } from '@/types';
 import { useToast } from '@/hooks/use-toast';
 import * as SavingsService from '@/services/savings-service';
@@ -120,6 +121,54 @@ export function parseLocalDate(dateStr: string): Date {
   return new Date(dateStr);
 }
 
+export function getSavingWindowInfo(
+  item: Omit<SavingsItem, 'monthlyAmount'>,
+  referenceDate?: Date
+): { months: number; label: string } | null {
+  if (item.status === 'inactive' || item.isCustomGoal) return null;
+
+  const activeCycle = getActiveCycle(item, referenceDate);
+  if (!activeCycle.dueDate) return null;
+
+  const totalCost = activeCycle.totalCost || 0;
+  const effectiveSaved = Math.max(0, (item.amount || 0) - (activeCycle.priorUncompletedAmount || 0));
+  if (totalCost > 0 && effectiveSaved >= totalCost) return null;
+
+  const refDate = referenceDate ?? new Date();
+  const dueDate = parseLocalDate(activeCycle.dueDate);
+
+  let effectiveRefYear = refDate.getFullYear();
+  let effectiveRefMonth = refDate.getMonth();
+
+  if (activeCycle.cycleStartDate && effectiveSaved <= 0.005) {
+    const startDate = parseLocalDate(activeCycle.cycleStartDate);
+    if (
+      startDate.getFullYear() === effectiveRefYear &&
+      startDate.getMonth() === effectiveRefMonth &&
+      startDate.getDate() > 1
+    ) {
+      effectiveRefMonth += 1;
+    }
+  }
+
+  const monthsUntilDue =
+    (dueDate.getFullYear() - effectiveRefYear) * 12 +
+    (dueDate.getMonth() - effectiveRefMonth);
+  if (monthsUntilDue <= 0) return null;
+
+  const firstMonthDate = new Date(effectiveRefYear, effectiveRefMonth, 1);
+  const lastMonthDate = new Date(dueDate.getFullYear(), dueDate.getMonth() - 1, 1);
+  const firstLabel = format(firstMonthDate, 'MMM');
+  const lastLabel = format(lastMonthDate, 'MMM');
+
+  const label =
+    monthsUntilDue === 1
+      ? `1 mo (${firstLabel})`
+      : `${monthsUntilDue} mos (${firstLabel}–${lastLabel})`;
+
+  return { months: monthsUntilDue, label };
+}
+
 export function calculateMonthlyAmount(item: Omit<SavingsItem, 'monthlyAmount'>, referenceDate?: Date): number {
   if (item.status === 'inactive') {
     return 0;
@@ -145,21 +194,33 @@ export function calculateMonthlyAmount(item: Omit<SavingsItem, 'monthlyAmount'>,
   if (activeCycle.dueDate) {
     const dueDate = parseLocalDate(activeCycle.dueDate);
 
-    // Months to save: from the active reference month up to (and including) the month
-    // BEFORE the due month, so the full amount is ready at the START of the due month.
-    const monthsUntilDue = (dueDate.getFullYear() - refDate.getFullYear()) * 12 + (dueDate.getMonth() - refDate.getMonth());
+    // Count saving months up to (and including) the month BEFORE the due month,
+    // so the full amount is ready at the START of the due month.
+    // If a fund was activated mid-month (after the 1st) in the same month as refDate
+    // with $0 saved, saving starts on the 1st of the following month.
+    let effectiveRefYear = refDate.getFullYear();
+    let effectiveRefMonth = refDate.getMonth();
+
+    if (activeCycle.cycleStartDate && effectiveSaved <= 0.005) {
+      const startDate = parseLocalDate(activeCycle.cycleStartDate);
+      if (
+        startDate.getFullYear() === effectiveRefYear &&
+        startDate.getMonth() === effectiveRefMonth &&
+        startDate.getDate() > 1
+      ) {
+        effectiveRefMonth += 1;
+      }
+    }
+
+    const monthsUntilDue =
+      (dueDate.getFullYear() - effectiveRefYear) * 12 +
+      (dueDate.getMonth() - effectiveRefMonth);
     if (monthsUntilDue <= 0) {
       return 0;
     }
 
-    const startRefDate = activeCycle.cycleStartDate
-      ? parseLocalDate(activeCycle.cycleStartDate)
-      : refDate;
-    const totalMonths = (dueDate.getFullYear() - startRefDate.getFullYear()) * 12 + (dueDate.getMonth() - startRefDate.getMonth());
-    const divisor = totalMonths > 0 ? totalMonths : monthsUntilDue;
-    const plannedMonthly = totalCost / divisor;
     const remainingCost = Math.max(0, totalCost - effectiveSaved);
-    return Math.min(plannedMonthly, remainingCost);
+    return remainingCost / monthsUntilDue;
   }
 
   // If no due date, fall back to recurrence

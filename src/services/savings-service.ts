@@ -155,19 +155,33 @@ function calculateMonthlyAmount(item: any, targetMonthStr?: string): number {
   if (activeCycle.dueDate) {
     const dueDate = parseLocalDate(activeCycle.dueDate);
 
-    const monthsUntilDue = (dueDate.getFullYear() - refDate.getFullYear()) * 12 + (dueDate.getMonth() - refDate.getMonth());
+    // Count saving months up to (and including) the month BEFORE the due month,
+    // so the full amount is ready at the START of the due month.
+    // If the fund was activated mid-month (after the 1st) in the same month as refDate
+    // with $0 saved, saving starts on the 1st of the following month.
+    let effectiveRefYear = refDate.getFullYear();
+    let effectiveRefMonth = refDate.getMonth();
+
+    if (activeCycle.cycleStartDate && effectiveSaved <= 0.005) {
+      const startDate = parseLocalDate(activeCycle.cycleStartDate);
+      if (
+        startDate.getFullYear() === effectiveRefYear &&
+        startDate.getMonth() === effectiveRefMonth &&
+        startDate.getDate() > 1
+      ) {
+        effectiveRefMonth += 1;
+      }
+    }
+
+    const monthsUntilDue =
+      (dueDate.getFullYear() - effectiveRefYear) * 12 +
+      (dueDate.getMonth() - effectiveRefMonth);
     if (monthsUntilDue <= 0) {
       return 0;
     }
 
-    const startRefDate = activeCycle.cycleStartDate
-      ? parseLocalDate(activeCycle.cycleStartDate)
-      : refDate;
-    const totalMonths = (dueDate.getFullYear() - startRefDate.getFullYear()) * 12 + (dueDate.getMonth() - startRefDate.getMonth());
-    const divisor = totalMonths > 0 ? totalMonths : monthsUntilDue;
-    const plannedMonthly = totalCost / divisor;
     const remainingCost = Math.max(0, totalCost - effectiveSaved);
-    return Math.min(plannedMonthly, remainingCost);
+    return remainingCost / monthsUntilDue;
   }
 
   // If no due date, fall back to recurrence

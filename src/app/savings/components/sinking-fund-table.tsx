@@ -93,7 +93,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { SinkingFundForm } from './sinking-fund-form';
 import { UpcomingDueStrip } from './upcoming-due-strip';
-import { useSavings, getExchangeRateForItem, calculateMonthlyAmount, getActiveCycle } from '../hooks/use-savings';
+import { useSavings, getExchangeRateForItem, calculateMonthlyAmount, getActiveCycle, getSavingWindowInfo } from '../hooks/use-savings';
 import {
   advanceDateByRecurrence,
   detectSubscriptionFundDrift,
@@ -496,7 +496,12 @@ function FundsTable({
                   )}
                 </TableCell>
                 <TableCell className="text-right font-semibold text-primary whitespace-nowrap">
-                  {item.monthlyAmount ? formatCurrency(item.monthlyAmount, item.currency) : '-'}
+                  <div>{item.monthlyAmount ? formatCurrency(item.monthlyAmount, item.currency) : '-'}</div>
+                  {(item as any).savingWindowLabel && (
+                    <div className="text-[11px] font-normal text-muted-foreground">
+                      {(item as any).savingWindowLabel}
+                    </div>
+                  )}
                 </TableCell>
                 <TableCell className="whitespace-nowrap">
                   {item.dueDate ? format(parseLocalDate(item.dueDate), 'MMM d, yyyy') : '-'}
@@ -811,12 +816,14 @@ export function SinkingFundTable() {
     () =>
       savingsItems.map(item => {
         const activeCycle = getActiveCycle(item, selectedMonthDate);
+        const savingWindow = getSavingWindowInfo(item, selectedMonthDate);
         return {
           ...item,
           dueDate: activeCycle.dueDate,
           totalCost: activeCycle.totalCost,
           goal: activeCycle.goal,
           monthlyAmount: calculateMonthlyAmount(item, selectedMonthDate),
+          savingWindowLabel: savingWindow?.label ?? null,
         };
       }),
     [savingsItems, selectedMonthDate]

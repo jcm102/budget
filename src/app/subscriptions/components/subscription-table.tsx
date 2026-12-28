@@ -66,6 +66,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { cn } from '@/lib/utils';
 import { buildGoogleCalendarUrl } from '@/lib/subscription-calendar';
+import { calculateMonthlyAmount, getExchangeRateForItem } from '@/app/savings/hooks/use-savings';
 import {
   BILLING_FREQUENCIES,
   applyTax,
@@ -564,6 +565,36 @@ export function SubscriptionTable({
         ? getFrequencyShortLabel(uniqueFrequencies[0])
         : `Mixed (${sortedSubItems.length})`;
 
+    // Compute actual catch-up monthly saving rate needed before the next renewal month
+    let catchUpMonthlyCad: number | null = null;
+    let catchUpNote: string | null = null;
+    if (!isInactive && !isMulti && isNonMonthlyFrequency(item.billingFrequency)) {
+      if (linkedFund) {
+        const fundMonthly =
+          calculateMonthlyAmount(linkedFund) * getExchangeRateForItem(linkedFund, exchangeRate);
+        if (fundMonthly > 0 && Math.abs(fundMonthly - monthlyCad) > 0.5) {
+          catchUpMonthlyCad = fundMonthly;
+          catchUpNote = 'Fund';
+        }
+      } else if (nextDate) {
+        const today = new Date();
+        const due = parseLocalDate(nextDate);
+        let startYear = today.getFullYear();
+        let startMonth = today.getMonth();
+        if (today.getDate() > 1) {
+          startMonth += 1;
+        }
+        const monthsToSave = (due.getFullYear() - startYear) * 12 + (due.getMonth() - startMonth);
+        if (monthsToSave > 0) {
+          const needed = costCad / monthsToSave;
+          if (Math.abs(needed - monthlyCad) > 0.5) {
+            catchUpMonthlyCad = needed;
+            catchUpNote = `Save (${monthsToSave} ${monthsToSave === 1 ? 'mo' : 'mos'})`;
+          }
+        }
+      }
+    }
+
     return (
       <React.Fragment key={item.id}>
         <TableRow className={cn(isInactive && 'opacity-60')}>
@@ -681,7 +712,21 @@ export function SubscriptionTable({
             )}
           </TableCell>
           <TableCell className="text-right whitespace-nowrap font-medium">
-            {isInactive ? <span className="text-muted-foreground">—</span> : formatCad(monthlyCad)}
+            {isInactive ? (
+              <span className="text-muted-foreground">—</span>
+            ) : (
+              <div>
+                <div>{formatCad(monthlyCad)}</div>
+                {catchUpMonthlyCad !== null && catchUpNote && (
+                  <div
+                    className="text-[11px] font-normal text-emerald-700 dark:text-emerald-400"
+                    title="Monthly saving amount needed before the renewal month (vs. steady 12-month annualized cost)"
+                  >
+                    {catchUpNote}: {formatCad(catchUpMonthlyCad)}
+                  </div>
+                )}
+              </div>
+            )}
           </TableCell>
           <TableCell className="text-right whitespace-nowrap text-muted-foreground">
             {isInactive ? '—' : formatCad(annualCad)}
