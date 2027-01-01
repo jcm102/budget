@@ -344,7 +344,7 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
         } else if (item.type === 'Income') {
           let destAccountId = item.destinationAccountId || '';
           if (!destAccountId) {
-            const fallbackQ = query(collection(db, 'transferees'), where('name', '==', 'Libro Chequing'), limit(1));
+            const fallbackQ = query(collection(db, 'transferees'), where('name', '==', 'Wealthsimple PAP/Clearing Acct.'), limit(1));
             const fallbackSnap = await getDocs(fallbackQ);
             if (!fallbackSnap.empty) {
               destAccountId = fallbackSnap.docs[0].id;
@@ -360,10 +360,19 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
             destinationAccountId: destAccountId || undefined
           }];
 
+          // If this income is marked "For Next Month's Budget" (e.g. received on the 25th of the prior month),
+          // date the ledger transaction on the 1st of its target budget month so that month's
+          // Transaction Ledger and mobile activity feed reflect the income accurately.
+          const rawDate = item.date.split('T')[0];
+          const txDate = item.forNextMonth
+            ? format(addMonths(parse(rawDate, 'yyyy-MM-dd', new Date()), 1), 'yyyy-MM-01')
+            : item.date;
+
           const txData = {
             description: `Income: ${item.description}`,
+            ...(item.forNextMonth ? { notes: `Received ${rawDate} (for next month's budget)` } : {}),
             amount: item.amount,
-            date: item.date,
+            date: txDate,
             splits: txSplits
           };
 

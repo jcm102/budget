@@ -32,11 +32,35 @@ import {
   FormMessage,
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue, SelectLabel } from '@/components/ui/select';
-import { Textarea } from '@/components/ui/textarea';
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  SelectLabel,
+} from '@/components/ui/select';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { Trash2, User, Users, Info, Copy, Loader2, Handshake, Calculator as CalcIcon, Minus, Maximize2, Receipt, X, AlertTriangle } from 'lucide-react';
-import { Separator } from '@/components/ui/separator';
+import {
+  Trash2,
+  Info,
+  Loader2,
+  Handshake,
+  Calculator as CalcIcon,
+  Minus,
+  Maximize2,
+  Receipt,
+  X,
+  AlertTriangle,
+  ArrowUpRight,
+  ArrowDownLeft,
+  ArrowRightLeft,
+  Split,
+  PlusCircle,
+  CheckCircle2,
+  AlertCircle,
+} from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Switch } from '@/components/ui/switch';
 import { Calculator } from '@/components/calculator';
@@ -53,50 +77,135 @@ import { useFloatingCalculator } from '@/hooks/use-floating-calculator';
 
 const SINKING_FUNDS_CATEGORY_ID = 'KbWSJVpQRZBOTmu8HxjI';
 
+type TransactionMode = 'expense' | 'income' | 'transfer';
 type CategoryWithChildren = Category & { children: CategoryWithChildren[] };
 
 const splitSchema = z.object({
-    id: z.string(),
-    type: z.enum(['expense', 'transfer', 'income']),
-    amount: z.coerce.number().min(0, 'Amount must be a positive number.'),
-    categoryId: z.string().optional(),
-    budgetItemName: z.string().optional(),
-    destinationAccountId: z.string().optional(),
-    sinkingFundId: z.string().optional(),
+  id: z.string(),
+  type: z.enum(['expense', 'transfer', 'income']),
+  amount: z.coerce.number().min(0, 'Amount must be a positive number.'),
+  categoryId: z.string().optional(),
+  budgetItemName: z.string().optional(),
+  destinationAccountId: z.string().optional(),
+  sinkingFundId: z.string().optional(),
 });
 
-const formSchema = z.object({
-  description: z.string().optional(),
-  payee: z.string().optional(),
-  amount: z.coerce.number().min(0.01, 'Amount must be greater than zero.'),
-  date: z.string().min(1, 'A date is required.'),
-  sourceAccountId: z.string().optional(),
-  splits: z.array(splitSchema),
-  isIOUPayment: z.boolean().optional(),
-  paidById: z.string().optional(),
-  isOpeningBalance: z.boolean().optional(),
-}).refine(data => {
-    const totalSplitAmount = data.splits.reduce((sum, split) => sum + split.amount, 0);
-    return Math.abs(totalSplitAmount - data.amount) < 0.01; 
-}, {
-    message: 'The sum of the splits must equal the total transaction amount.',
-    path: ['splits'],
-}).refine(data => {
-    if (data.isOpeningBalance) return true;
-    if (data.isIOUPayment) return !!data.paidById;
-    const hasOnlyIncome = data.splits.length > 0 && data.splits.every(s => s.type === 'income');
-    if (hasOnlyIncome) return true;
-    return !!data.sourceAccountId;
-}, {
-    message: 'A source account is required.',
-    path: ['sourceAccountId'],
-}).refine(data => {
-    if (data.isOpeningBalance) return true;
-    return !!data.description && data.description.length >= 2;
-}, {
-    message: 'Description must be at least 2 characters.',
-    path: ['description'],
-});
+const formSchema = z
+  .object({
+    txMode: z.enum(['expense', 'income', 'transfer']),
+    isSplitMode: z.boolean().default(false),
+    description: z.string().optional(),
+    payee: z.string().optional(),
+    amount: z.coerce.number().min(0.01, 'Amount must be greater than zero.'),
+    date: z.string().min(1, 'A date is required.'),
+    sourceAccountId: z.string().optional(),
+    destinationAccountId: z.string().optional(),
+    categoryId: z.string().optional(),
+    budgetItemName: z.string().optional(),
+    sinkingFundId: z.string().optional(),
+    splits: z.array(splitSchema),
+    isIOUPayment: z.boolean().optional(),
+    paidById: z.string().optional(),
+    isOpeningBalance: z.boolean().optional(),
+  })
+  .superRefine((data, ctx) => {
+    // 1. Source account checks
+    if (data.txMode === 'expense') {
+      if (data.isIOUPayment) {
+        if (!data.paidById) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Select who paid for this IOU expense.',
+            path: ['paidById'],
+          });
+        }
+      } else if (!data.sourceAccountId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Select the account paid from.',
+          path: ['sourceAccountId'],
+        });
+      }
+    }
+
+    if (data.txMode === 'transfer') {
+      if (!data.sourceAccountId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Select a source account.',
+          path: ['sourceAccountId'],
+        });
+      }
+      if (!data.isSplitMode) {
+        if (!data.destinationAccountId) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Select a destination account.',
+            path: ['destinationAccountId'],
+          });
+        } else if (data.sourceAccountId && data.destinationAccountId === data.sourceAccountId) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Source and destination accounts must be different.',
+            path: ['destinationAccountId'],
+          });
+        }
+      }
+    }
+
+    if (data.txMode === 'income') {
+      if (!data.destinationAccountId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Select the account receiving this income.',
+          path: ['destinationAccountId'],
+        });
+      }
+    }
+
+    // 2. Description / Payee check (optional for transfers & opening balance; required for expense & non-opening income)
+    if (data.txMode === 'expense') {
+      const hasLabel = (data.payee || '').trim().length >= 2 || (data.description || '').trim().length >= 2;
+      if (!hasLabel) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Enter a payee or description (at least 2 characters).',
+          path: ['payee'],
+        });
+      }
+    } else if (data.txMode === 'income' && !data.isOpeningBalance) {
+      const hasLabel = (data.payee || '').trim().length >= 2 || (data.description || '').trim().length >= 2;
+      if (!hasLabel) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Enter a source/payee or description.',
+          path: ['payee'],
+        });
+      }
+    }
+
+    // 3. Split validation when in split mode
+    if (data.isSplitMode) {
+      if (!data.splits || data.splits.length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Add at least one split.',
+          path: ['splits'],
+        });
+      } else {
+        const totalSplitAmount = data.splits.reduce((sum, s) => sum + Number(s.amount || 0), 0);
+        if (Math.abs(totalSplitAmount - data.amount) >= 0.01) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'The sum of the splits must equal the total transaction amount.',
+            path: ['splits'],
+          });
+        }
+      }
+    }
+  });
+
+type FormValues = z.infer<typeof formSchema>;
 
 type TransactionFormProps = {
   open: boolean;
@@ -111,7 +220,20 @@ type TransactionFormProps = {
   isPage?: boolean;
 };
 
-export function TransactionForm({ open, onOpenChange, accounts, addTransaction, updateTransaction, editingTransaction, initialData, month, isPage = false }: TransactionFormProps) {
+const formatCurrency = (val: number) =>
+  new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(val);
+
+export function TransactionForm({
+  open,
+  onOpenChange,
+  accounts,
+  addTransaction,
+  updateTransaction,
+  editingTransaction,
+  initialData,
+  month,
+  isPage = false,
+}: TransactionFormProps) {
   const { categories, budgetItems } = useMonthlyBudget(month);
   const { commonAccountIds } = useCommonAccounts();
   const { toast } = useToast();
@@ -131,7 +253,7 @@ export function TransactionForm({ open, onOpenChange, accounts, addTransaction, 
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-    
+
     setOnUseCalculatorResult((value) => {
       form.setValue(fieldName, parseFloat(value) || 0, { shouldValidate: true });
       setIsCalculatorOpen(false);
@@ -143,67 +265,33 @@ export function TransactionForm({ open, onOpenChange, accounts, addTransaction, 
   useEffect(() => {
     if (!db) return;
     const q = query(collection(db, 'payees'), orderBy('name', 'asc'));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const list = snapshot.docs.map(doc => doc.data().name as string);
-      setPayeesList(list);
-    }, (error) => {
-      console.error('Failed to load payees in form:', error);
-    });
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const list = snapshot.docs.map(doc => doc.data().name as string);
+        setPayeesList(list);
+      },
+      (error) => {
+        console.error('Failed to load payees in form:', error);
+      }
+    );
     return () => unsubscribe();
   }, [db]);
 
   useEffect(() => {
     if (!db) return;
     const q = query(collection(db, 'sinking-funds'), orderBy('name', 'asc'));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      setSinkingFunds(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as SavingsItem)));
-    }, (error) => {
-      console.error('Failed to load sinking funds in form:', error);
-    });
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        setSinkingFunds(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as SavingsItem)));
+      },
+      (error) => {
+        console.error('Failed to load sinking funds in form:', error);
+      }
+    );
     return () => unsubscribe();
   }, [db]);
-  
-  const form = useForm<z.infer<typeof formSchema>>({
-    resolver: zodResolver(formSchema),
-    defaultValues: {
-      description: '',
-      payee: '',
-      amount: 0,
-      date: format(new Date(), 'yyyy-MM-dd'),
-      sourceAccountId: '',
-      splits: [],
-      isIOUPayment: false,
-      paidById: '',
-      isOpeningBalance: false,
-    },
-  });
-
-  const { fields, append, remove } = useFieldArray({
-    control: form.control,
-    name: 'splits',
-  });
-  
-  const { commonAccounts, otherAccounts } = useMemo(() => {
-    const common = accounts.filter(a => commonAccountIds.includes(a.id));
-    const other = accounts.filter(a => !commonAccountIds.includes(a.id));
-    return { commonAccounts: common, otherAccounts: other };
-  }, [accounts, commonAccountIds]);
-
-  const iouAccounts = useMemo(() => accounts.filter(a => a.type === 'IOU'), [accounts]);
-  const isIOUPayment = form.watch('isIOUPayment');
-  const isOpeningBalance = form.watch('isOpeningBalance');
-  
-  const categoryTree = useMemo(() => {
-    const buildTree = (parentId: string | null = null): CategoryWithChildren[] => {
-        return categories
-            .filter(c => c.parentId === parentId)
-            .map(c => ({
-                ...c,
-                children: buildTree(c.id),
-            }));
-    }
-    return buildTree(null);
-  }, [categories]);
 
   const getDefaultDate = () => {
     if (month) {
@@ -215,96 +303,214 @@ export function TransactionForm({ open, onOpenChange, accounts, addTransaction, 
     return format(new Date(), 'yyyy-MM-dd');
   };
 
+  const form = useForm<FormValues>({
+    resolver: zodResolver(formSchema),
+    defaultValues: {
+      txMode: 'expense',
+      isSplitMode: false,
+      description: '',
+      payee: '',
+      amount: 0,
+      date: format(new Date(), 'yyyy-MM-dd'),
+      sourceAccountId: '',
+      destinationAccountId: '',
+      categoryId: '',
+      budgetItemName: '',
+      sinkingFundId: '',
+      splits: [],
+      isIOUPayment: false,
+      paidById: '',
+      isOpeningBalance: false,
+    },
+  });
+
+  const { fields, append, remove } = useFieldArray({
+    control: form.control,
+    name: 'splits',
+  });
+
+  // Group Wealthsimple accounts first, then commonly used, then other accounts
+  const { wealthsimpleAccounts, commonAccounts, otherAccounts } = useMemo(() => {
+    const wsOrder = [
+      'wealthsimple spending',
+      'wealthsimple pap/clearing acct.',
+      'wealthsimple pap/clearing acct',
+      'wealthsimple (cc pap)',
+      'wealthsimple sinking funds',
+      'wealthsimple general savings',
+    ];
+    const ws: AccountDetails[] = [];
+    const wsIds = new Set<string>();
+
+    accounts.forEach(a => {
+      const lower = a.name.trim().toLowerCase();
+      if (lower.includes('wealthsimple') && !lower.includes('mastercard')) {
+        ws.push(a);
+        wsIds.add(a.id);
+      }
+    });
+    ws.sort((a, b) => {
+      const ai = wsOrder.indexOf(a.name.trim().toLowerCase());
+      const bi = wsOrder.indexOf(b.name.trim().toLowerCase());
+      return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+    });
+
+    const common = accounts.filter(a => !wsIds.has(a.id) && commonAccountIds.includes(a.id));
+    const commonIds = new Set(common.map(a => a.id));
+    const other = accounts.filter(a => !wsIds.has(a.id) && !commonIds.has(a.id));
+    return { wealthsimpleAccounts: ws, commonAccounts: common, otherAccounts: other };
+  }, [accounts, commonAccountIds]);
+
+  const iouAccounts = useMemo(() => accounts.filter(a => a.type === 'IOU'), [accounts]);
+
+  const txMode = form.watch('txMode');
+  const isSplitMode = form.watch('isSplitMode');
+  const isIOUPayment = form.watch('isIOUPayment');
+  const isOpeningBalance = form.watch('isOpeningBalance');
+  const totalAmount = form.watch('amount');
+  const splitAmounts = form.watch('splits');
+  const singleCategoryId = form.watch('categoryId');
+
+  const categoryTree = useMemo(() => {
+    const buildTree = (parentId: string | null = null): CategoryWithChildren[] => {
+      return categories
+        .filter(c =>
+          parentId === null
+            ? !c.parentId || c.parentId === 'null' || c.parentId === 'undefined'
+            : c.parentId === parentId
+        )
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map(c => ({
+          ...c,
+          children: buildTree(c.id),
+        }));
+    };
+    return buildTree(null);
+  }, [categories]);
+
+  const resolveSinkingFundId = (budgetItemName?: string, existingSfId?: string) => {
+    if (existingSfId) return existingSfId;
+    if (!budgetItemName) return '';
+    const matched = sinkingFunds.find(
+      sf => sf.name.trim().toLowerCase() === budgetItemName.trim().toLowerCase()
+    );
+    return matched?.id || '';
+  };
+
+  // Populate form on open (editing / initialData / restored draft / fresh)
   useEffect(() => {
-    if (open) {
-      setIsMinimized(false);
-      if (editingTransaction) {
-        const isIOU = !!editingTransaction.paidById;
-        const isOpening = editingTransaction.description === 'Opening Balance' && (editingTransaction.splits || []).some(s => s.type === 'income');
-        const splitsWithSF = (editingTransaction.splits || []).map(s => {
-          let sfId = s.sinkingFundId;
-          if (!sfId && s.budgetItemName) {
-            const matched = sinkingFunds.find(sf => sf.name.trim().toLowerCase() === s.budgetItemName?.trim().toLowerCase());
-            if (matched) sfId = matched.id;
+    if (!open) return;
+    setIsMinimized(false);
+
+    const hydrateFromTransaction = (tx: Partial<Transaction>, isEdit: boolean) => {
+      const rawSplits = (tx.splits || []).map(s => ({
+        ...s,
+        id: s.id || generateUUID(),
+        sinkingFundId: resolveSinkingFundId(s.budgetItemName, s.sinkingFundId),
+      }));
+
+      const isIOU = Boolean(tx.paidById);
+      const isOpening =
+        tx.description === 'Opening Balance' && rawSplits.some(s => s.type === 'income');
+
+      // Infer primary mode
+      let detectedMode: TransactionMode = 'expense';
+      if (isOpening || (rawSplits.length > 0 && rawSplits.every(s => s.type === 'income'))) {
+        detectedMode = 'income';
+      } else if (rawSplits.length > 0 && rawSplits.every(s => s.type === 'transfer')) {
+        detectedMode = 'transfer';
+      } else {
+        detectedMode = 'expense';
+      }
+
+      const singleSplit = rawSplits.length === 1 ? rawSplits[0] : null;
+      const needsSplitMode =
+        rawSplits.length > 1 ||
+        (detectedMode === 'transfer' && Boolean(singleSplit?.categoryId));
+
+      form.reset({
+        txMode: detectedMode,
+        isSplitMode: needsSplitMode,
+        description: tx.description || '',
+        payee: tx.payee || (!isEdit && detectedMode !== 'transfer' ? tx.description || '' : ''),
+        amount: tx.amount ?? 0,
+        date: tx.date ? tx.date.split('T')[0] : getDefaultDate(),
+        sourceAccountId: isIOU || detectedMode === 'income' ? '' : tx.sourceAccountId || '',
+        destinationAccountId: !needsSplitMode && singleSplit ? singleSplit.destinationAccountId || '' : '',
+        categoryId: !needsSplitMode && singleSplit ? singleSplit.categoryId || '' : '',
+        budgetItemName: !needsSplitMode && singleSplit ? singleSplit.budgetItemName || '' : '',
+        sinkingFundId: !needsSplitMode && singleSplit ? singleSplit.sinkingFundId || '' : '',
+        splits: needsSplitMode ? rawSplits : [],
+        isIOUPayment: isIOU,
+        paidById: isIOU ? tx.paidById || '' : '',
+        isOpeningBalance: isOpening,
+      });
+    };
+
+    if (editingTransaction) {
+      hydrateFromTransaction(editingTransaction, true);
+    } else if (initialData) {
+      hydrateFromTransaction(initialData, false);
+    } else {
+      let restoredDraft: any = null;
+      if (typeof window !== 'undefined') {
+        try {
+          const raw = sessionStorage.getItem('tasktrack_tx_new_draft');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (
+              parsed &&
+              ((parsed.amount || 0) > 0 ||
+                (parsed.description || '').trim() !== '' ||
+                (parsed.payee || '').trim() !== '' ||
+                (parsed.splits || []).length > 0)
+            ) {
+              restoredDraft = parsed;
+            }
           }
-          return { ...s, sinkingFundId: sfId || '' };
-        });
+        } catch (e) {}
+      }
+
+      if (restoredDraft) {
         form.reset({
-          description: editingTransaction.description,
-          payee: editingTransaction.payee || '',
-          amount: editingTransaction.amount,
-          date: editingTransaction.date.split('T')[0],
-          sourceAccountId: isIOU ? '' : editingTransaction.sourceAccountId,
-          splits: splitsWithSF,
-          isIOUPayment: isIOU,
-          paidById: isIOU ? editingTransaction.paidById : '',
-          isOpeningBalance: isOpening,
+          txMode: restoredDraft.txMode || 'expense',
+          isSplitMode: Boolean(restoredDraft.isSplitMode),
+          description: restoredDraft.description || '',
+          payee: restoredDraft.payee || '',
+          amount: restoredDraft.amount || 0,
+          date: restoredDraft.date || getDefaultDate(),
+          sourceAccountId: restoredDraft.sourceAccountId || '',
+          destinationAccountId: restoredDraft.destinationAccountId || '',
+          categoryId: restoredDraft.categoryId || '',
+          budgetItemName: restoredDraft.budgetItemName || '',
+          sinkingFundId: restoredDraft.sinkingFundId || '',
+          splits: restoredDraft.splits || [],
+          isIOUPayment: Boolean(restoredDraft.isIOUPayment),
+          paidById: restoredDraft.paidById || '',
+          isOpeningBalance: Boolean(restoredDraft.isOpeningBalance),
         });
-      } else if (initialData) {
-        const initialAmount = initialData.amount ?? 0;
-        const initialDate = initialData.date ? initialData.date.split('T')[0] : getDefaultDate();
-        const splitsWithSF = (initialData.splits || []).map(s => {
-          let sfId = s.sinkingFundId;
-          if (!sfId && s.budgetItemName) {
-            const matched = sinkingFunds.find(sf => sf.name.trim().toLowerCase() === s.budgetItemName?.trim().toLowerCase());
-            if (matched) sfId = matched.id;
-          }
-          return { ...s, sinkingFundId: sfId || '' };
-        });
+      } else {
         form.reset({
-          description: initialData.description || '',
-          payee: initialData.payee || initialData.description || '',
-          amount: initialAmount,
-          date: initialDate,
-          sourceAccountId: initialData.sourceAccountId || '',
-          splits: splitsWithSF,
+          txMode: 'expense',
+          isSplitMode: false,
+          description: '',
+          payee: '',
+          amount: 0,
+          date: getDefaultDate(),
+          sourceAccountId: '',
+          destinationAccountId: '',
+          categoryId: '',
+          budgetItemName: '',
+          sinkingFundId: '',
+          splits: [],
           isIOUPayment: false,
           paidById: '',
           isOpeningBalance: false,
         });
-      } else {
-        // Check for saved draft in sessionStorage for new transactions
-        let restoredDraft: any = null;
-        if (typeof window !== 'undefined') {
-          try {
-            const raw = sessionStorage.getItem('tasktrack_tx_new_draft');
-            if (raw) {
-              const parsed = JSON.parse(raw);
-              if (parsed && ((parsed.amount || 0) > 0 || (parsed.description || '').trim() !== '' || (parsed.splits || []).length > 0)) {
-                restoredDraft = parsed;
-              }
-            }
-          } catch (e) {}
-        }
-
-        if (restoredDraft) {
-          form.reset({
-            description: restoredDraft.description || '',
-            payee: restoredDraft.payee || '',
-            amount: restoredDraft.amount || 0,
-            date: restoredDraft.date || getDefaultDate(),
-            sourceAccountId: restoredDraft.sourceAccountId || '',
-            splits: restoredDraft.splits || [],
-            isIOUPayment: restoredDraft.isIOUPayment || false,
-            paidById: restoredDraft.paidById || '',
-            isOpeningBalance: restoredDraft.isOpeningBalance || false,
-          });
-        } else {
-          form.reset({
-            description: '',
-            payee: '',
-            amount: 0,
-            date: getDefaultDate(),
-            sourceAccountId: '',
-            splits: [],
-            isIOUPayment: false,
-            paidById: '',
-            isOpeningBalance: false,
-          });
-        }
       }
     }
-  }, [editingTransaction, initialData, open, form, month, sinkingFunds]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingTransaction, initialData, open, month, sinkingFunds]);
 
   // Auto-save active new transaction draft to sessionStorage
   useEffect(() => {
@@ -320,30 +526,119 @@ export function TransactionForm({ open, onOpenChange, accounts, addTransaction, 
     }
   }, [open, editingTransaction, initialData, form]);
 
-  const totalAmount = form.watch('amount');
-  const splitAmounts = form.watch('splits');
-  const hasOnlyIncome = splitAmounts.length > 0 && splitAmounts.every(s => s.type === 'income');
+  const handleModeChange = (nextMode: TransactionMode) => {
+    if (nextMode === txMode) return;
+    form.setValue('txMode', nextMode);
+    form.clearErrors();
 
-  useEffect(() => {
-    if (isOpeningBalance) {
-      form.setValue('splits.0.amount', totalAmount || 0, { shouldValidate: true });
+    if (nextMode !== 'expense') {
+      form.setValue('isIOUPayment', false);
+      form.setValue('paidById', '');
     }
-  }, [totalAmount, isOpeningBalance, form]);
+    if (nextMode !== 'income') {
+      form.setValue('isOpeningBalance', false);
+    }
+    if (nextMode === 'income') {
+      form.setValue('isSplitMode', false);
+      form.setValue('splits', []);
+      // Move source account into destination if user already picked one
+      const prevSource = form.getValues('sourceAccountId');
+      const prevDest = form.getValues('destinationAccountId');
+      if (!prevDest && prevSource) {
+        form.setValue('destinationAccountId', prevSource);
+      }
+      form.setValue('sourceAccountId', '');
+    } else if (nextMode === 'transfer') {
+      form.setValue('isSplitMode', false);
+      form.setValue('splits', []);
+      form.setValue('categoryId', '');
+      form.setValue('budgetItemName', '');
+      form.setValue('sinkingFundId', '');
+    } else if (nextMode === 'expense') {
+      form.setValue('destinationAccountId', '');
+      if (!form.getValues('isSplitMode')) {
+        form.setValue('splits', []);
+      }
+    }
+  };
+
+  const handleToggleSplitMode = (enabled: boolean) => {
+    form.setValue('isSplitMode', enabled);
+    if (enabled) {
+      const existing = form.getValues('splits') || [];
+      if (existing.length === 0) {
+        const amt = Number(form.getValues('amount')) || 0;
+        if (txMode === 'expense') {
+          const half = amt > 0 ? Math.round((amt / 2) * 100) / 100 : 0;
+          const rest = amt > 0 ? Math.round((amt - half) * 100) / 100 : 0;
+          form.setValue('splits', [
+            {
+              id: generateUUID(),
+              type: 'expense',
+              amount: half,
+              categoryId: form.getValues('categoryId') || '',
+              budgetItemName: form.getValues('budgetItemName') || '',
+              destinationAccountId: '',
+              sinkingFundId: form.getValues('sinkingFundId') || '',
+            },
+            {
+              id: generateUUID(),
+              type: 'expense',
+              amount: rest,
+              categoryId: '',
+              budgetItemName: '',
+              destinationAccountId: '',
+              sinkingFundId: '',
+            },
+          ]);
+        } else if (txMode === 'transfer') {
+          form.setValue('splits', [
+            {
+              id: generateUUID(),
+              type: 'transfer',
+              amount: amt,
+              categoryId: '',
+              budgetItemName: '',
+              destinationAccountId: form.getValues('destinationAccountId') || '',
+              sinkingFundId: '',
+            },
+          ]);
+        }
+      }
+    } else {
+      // Carry first split back into single-mode fields
+      const first = (form.getValues('splits') || [])[0];
+      if (first) {
+        if (first.categoryId) form.setValue('categoryId', first.categoryId);
+        if (first.budgetItemName) form.setValue('budgetItemName', first.budgetItemName);
+        if (first.sinkingFundId) form.setValue('sinkingFundId', first.sinkingFundId);
+        if (first.destinationAccountId) form.setValue('destinationAccountId', first.destinationAccountId);
+      }
+      form.setValue('splits', []);
+    }
+  };
+
+  const handleSwapTransferAccounts = () => {
+    const from = form.getValues('sourceAccountId') || '';
+    const to = form.getValues('destinationAccountId') || '';
+    form.setValue('sourceAccountId', to);
+    form.setValue('destinationAccountId', from);
+  };
 
   const remainingAmount = useMemo(() => {
-    const totalSplit = splitAmounts.reduce((sum, s) => sum + Number(s.amount || 0), 0);
-    return totalAmount - totalSplit;
+    const totalSplit = (splitAmounts || []).reduce((sum, s) => sum + Number(s.amount || 0), 0);
+    return Math.round(((Number(totalAmount) || 0) - totalSplit) * 100) / 100;
   }, [totalAmount, splitAmounts]);
 
   const handleAddSplit = (type: 'expense' | 'transfer' | 'income') => {
     append({
-        id: generateUUID(),
-        type,
-        amount: remainingAmount > 0 ? remainingAmount : 0,
-        categoryId: '',
-        budgetItemName: '',
-        destinationAccountId: '',
-        sinkingFundId: '',
+      id: generateUUID(),
+      type,
+      amount: remainingAmount > 0 ? remainingAmount : 0,
+      categoryId: '',
+      budgetItemName: '',
+      destinationAccountId: '',
+      sinkingFundId: '',
     });
   };
 
@@ -352,7 +647,8 @@ export function TransactionForm({ open, onOpenChange, accounts, addTransaction, 
 
     const category = categories.find(c => c.id === categoryId);
     const categoryName = category?.name;
-    const isSinkingFundsCategory = categoryId === SINKING_FUNDS_CATEGORY_ID || categoryName?.toLowerCase().trim() === 'sinking funds';
+    const isSinkingFundsCategory =
+      categoryId === SINKING_FUNDS_CATEGORY_ID || categoryName?.toLowerCase().trim() === 'sinking funds';
 
     if (isSinkingFundsCategory) {
       return sinkingFunds.map(sf => {
@@ -380,7 +676,10 @@ export function TransactionForm({ open, onOpenChange, accounts, addTransaction, 
       relatedCategoryNames.add(child.name);
     });
 
-    const optionsMap = new Map<string, { name: string; label?: string; sinkingFundId?: string; isSinkingFund?: boolean }>();
+    const optionsMap = new Map<
+      string,
+      { name: string; label?: string; sinkingFundId?: string; isSinkingFund?: boolean }
+    >();
 
     budgetItems.forEach((b: any) => {
       const matchesId = b.categoryId && relatedCategoryIds.has(b.categoryId);
@@ -389,7 +688,7 @@ export function TransactionForm({ open, onOpenChange, accounts, addTransaction, 
       if (matchesId || matchesName) {
         if (Array.isArray(b.breakdown) && b.breakdown.length > 0) {
           b.breakdown.forEach((sub: any) => {
-            if (sub && sub.name && !optionsMap.has(sub.name)) {
+            if (sub && sub.name && sub.name !== 'Default' && !optionsMap.has(sub.name)) {
               optionsMap.set(sub.name, { name: sub.name, label: sub.name });
             }
           });
@@ -406,60 +705,141 @@ export function TransactionForm({ open, onOpenChange, accounts, addTransaction, 
     return Array.from(optionsMap.values());
   };
 
-  async function onSubmit(values: z.infer<typeof formSchema>) {
-    setIsSubmitting(true);
-    let finalSplits = values.splits.map(split => {
-      let sfId = split.sinkingFundId;
-      if (!sfId && split.budgetItemName) {
-        const matched = sinkingFunds.find(sf => sf.name.trim().toLowerCase() === split.budgetItemName?.trim().toLowerCase());
-        if (matched) sfId = matched.id;
-      }
-      if (split.type === 'expense') {
-        return { ...split, destinationAccountId: undefined, sinkingFundId: sfId || undefined };
-      }
-      return { ...split, sinkingFundId: undefined };
-    });
+  const singleBreakdownOptions = useMemo(() => {
+    const raw = getBreakdownOptions(singleCategoryId || '');
+    const currentItem = form.getValues('budgetItemName');
+    if (currentItem && currentItem !== 'Default' && !raw.some(opt => opt.name === currentItem)) {
+      return [{ name: currentItem, label: currentItem }, ...raw];
+    }
+    return raw;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [singleCategoryId, categories, budgetItems, sinkingFunds]);
 
-    if (values.isOpeningBalance) {
-      finalSplits = [{
-        id: values.splits[0]?.id || generateUUID(),
-        type: 'income' as const,
-        amount: values.amount,
-        destinationAccountId: values.splits[0]?.destinationAccountId || '',
-        sinkingFundId: undefined,
-      }];
+  async function onSubmit(values: FormValues) {
+    setIsSubmitting(true);
+
+    let finalSplits: any[] = [];
+    let finalDescription = (values.description || '').trim();
+    let finalPayee = (values.payee || '').trim();
+
+    if (values.txMode === 'transfer') {
+      const fromAccName = accounts.find(a => a.id === values.sourceAccountId)?.name;
+      const toAccName = accounts.find(a => a.id === values.destinationAccountId)?.name;
+      if (!finalDescription) {
+        finalDescription =
+          fromAccName && toAccName
+            ? `Transfer: ${fromAccName} → ${toAccName}`
+            : toAccName
+              ? `Transfer to ${toAccName}`
+              : 'Transfer';
+      }
+      if (values.isSplitMode) {
+        finalSplits = values.splits.map(s => {
+          const sfId = s.type === 'expense' ? resolveSinkingFundId(s.budgetItemName, s.sinkingFundId) : '';
+          return {
+            id: s.id || generateUUID(),
+            type: s.type,
+            amount: Number(s.amount),
+            ...(s.categoryId ? { categoryId: s.categoryId } : {}),
+            ...(s.budgetItemName ? { budgetItemName: s.budgetItemName } : {}),
+            ...(s.type !== 'expense' && s.destinationAccountId
+              ? { destinationAccountId: s.destinationAccountId }
+              : {}),
+            ...(sfId ? { sinkingFundId: sfId } : {}),
+          };
+        });
+      } else {
+        finalSplits = [
+          {
+            id: generateUUID(),
+            type: 'transfer' as const,
+            amount: values.amount,
+            destinationAccountId: values.destinationAccountId,
+          },
+        ];
+      }
+    } else if (values.txMode === 'income') {
+      if (values.isOpeningBalance) {
+        finalDescription = 'Opening Balance';
+        finalPayee = '';
+      } else if (!finalDescription) {
+        finalDescription = finalPayee || 'Income';
+      }
+      finalSplits = [
+        {
+          id: generateUUID(),
+          type: 'income' as const,
+          amount: values.amount,
+          destinationAccountId: values.destinationAccountId,
+          ...(values.categoryId && !values.isOpeningBalance ? { categoryId: values.categoryId } : {}),
+        },
+      ];
+    } else {
+      // Expense
+      if (!finalDescription) {
+        finalDescription = finalPayee || 'Expense';
+      }
+      if (values.isSplitMode) {
+        finalSplits = values.splits.map(s => {
+          const sfId = s.type === 'expense' ? resolveSinkingFundId(s.budgetItemName, s.sinkingFundId) : '';
+          return {
+            id: s.id || generateUUID(),
+            type: s.type,
+            amount: Number(s.amount),
+            ...(s.categoryId ? { categoryId: s.categoryId } : {}),
+            ...(s.budgetItemName ? { budgetItemName: s.budgetItemName } : {}),
+            ...(s.type !== 'expense' && s.destinationAccountId
+              ? { destinationAccountId: s.destinationAccountId }
+              : {}),
+            ...(sfId ? { sinkingFundId: sfId } : {}),
+          };
+        });
+      } else {
+        const sfId = resolveSinkingFundId(values.budgetItemName, values.sinkingFundId);
+        finalSplits = [
+          {
+            id: generateUUID(),
+            type: 'expense' as const,
+            amount: values.amount,
+            ...(values.categoryId ? { categoryId: values.categoryId } : {}),
+            ...(values.budgetItemName ? { budgetItemName: values.budgetItemName } : {}),
+            ...(sfId ? { sinkingFundId: sfId } : {}),
+          },
+        ];
+      }
     }
 
-    const hasOnlyIncome = finalSplits.length > 0 && finalSplits.every(s => s.type === 'income');
-
-    const submissionData = { 
-        description: values.isOpeningBalance ? 'Opening Balance' : values.description || '',
-        payee: values.isOpeningBalance ? '' : values.payee,
-        amount: values.amount,
-        date: values.date,
-        sourceAccountId: (values.isIOUPayment || values.isOpeningBalance || hasOnlyIncome) ? undefined : values.sourceAccountId,
-        paidById: values.isIOUPayment ? values.paidById : undefined,
-        splits: finalSplits,
+    const submissionData = {
+      description: finalDescription,
+      payee: finalPayee || undefined,
+      amount: values.amount,
+      date: values.date,
+      sourceAccountId:
+        values.txMode === 'income' || (values.txMode === 'expense' && values.isIOUPayment)
+          ? undefined
+          : values.sourceAccountId,
+      paidById: values.txMode === 'expense' && values.isIOUPayment ? values.paidById : undefined,
+      splits: finalSplits,
     };
 
     try {
-        if (editingTransaction) {
-          await updateTransaction(editingTransaction.id, submissionData);
-        } else {
-          await addTransaction(submissionData, values.isIOUPayment);
-        }
-        if (typeof window !== 'undefined') {
-          try {
-            sessionStorage.removeItem('tasktrack_tx_new_draft');
-          } catch (e) {}
-        }
-        setIsMinimized(false);
-        toast({ title: "Success", description: "Transaction saved." });
-        onOpenChange(false);
+      if (editingTransaction) {
+        await updateTransaction(editingTransaction.id, submissionData);
+      } else {
+        await addTransaction(submissionData, values.txMode === 'expense' && values.isIOUPayment);
+      }
+      if (typeof window !== 'undefined') {
+        try {
+          sessionStorage.removeItem('tasktrack_tx_new_draft');
+        } catch (e) {}
+      }
+      setIsMinimized(false);
+      toast({ title: 'Success', description: 'Transaction saved.' });
+      onOpenChange(false);
     } catch (error) {
-        toast({ title: "Error", description: "Failed to save.", variant: "destructive" });
+      toast({ title: 'Error', description: 'Failed to save transaction.', variant: 'destructive' });
     } finally {
-        setIsSubmitting(false);
+      setIsSubmitting(false);
     }
   }
 
@@ -489,11 +869,17 @@ export function TransactionForm({ open, onOpenChange, accounts, addTransaction, 
       } catch (e) {}
     }
     form.reset({
+      txMode: 'expense',
+      isSplitMode: false,
       description: '',
       payee: '',
       amount: 0,
       date: getDefaultDate(),
       sourceAccountId: '',
+      destinationAccountId: '',
+      categoryId: '',
+      budgetItemName: '',
+      sinkingFundId: '',
       splits: [],
       isIOUPayment: false,
       paidById: '',
@@ -503,429 +889,971 @@ export function TransactionForm({ open, onOpenChange, accounts, addTransaction, 
   };
 
   const handleUseCalculatorResult = (index: number) => (result: string) => {
-    form.setValue(`splits.${index}.amount`, parseFloat(result), { shouldValidate: true });
-  }
-
-  const copyDescriptionToSplits = () => {
-    const description = form.getValues('description');
-    if (description) {
-        toast({ title: "Copied!", description: "Description applied to all splits." });
-    }
-  }
+    form.setValue(`splits.${index}.amount`, parseFloat(result) || 0, { shouldValidate: true });
+  };
 
   const renderCategoryOptions = (nodes: CategoryWithChildren[], level = 0): JSX.Element[] => {
     let options: JSX.Element[] = [];
     nodes.forEach(node => {
-        options.push(
-            <SelectItem key={node.id} value={node.id} style={{ paddingLeft: `${1 + level * 1.5}rem` }}>
-                {node.name}
-            </SelectItem>
-        );
-        if (node.children.length > 0) {
-            options = options.concat(renderCategoryOptions(node.children, level + 1));
-        }
+      options.push(
+        <SelectItem
+          key={node.id}
+          value={node.id}
+          className={level === 0 && node.children.length > 0 ? 'font-semibold' : undefined}
+          style={{ paddingLeft: `${0.75 + level * 1.25}rem` }}
+        >
+          {node.name}
+        </SelectItem>
+      );
+      if (node.children.length > 0) {
+        options = options.concat(renderCategoryOptions(node.children, level + 1));
+      }
     });
     return options;
   };
-  
-  const renderAccountOptions = () => (
-    <>
-        {commonAccounts.length > 0 && (
-            <SelectGroup>
-                <SelectLabel>Commonly Used</SelectLabel>
-                {commonAccounts.map(acc => (<SelectItem key={acc.id} value={acc.id}>{acc.name}</SelectItem>))}
-            </SelectGroup>
+
+  const renderAccountOptions = (excludeAccountId?: string) => {
+    const filterList = (list: AccountDetails[]) =>
+      excludeAccountId ? list.filter(a => a.id !== excludeAccountId) : list;
+    const ws = filterList(wealthsimpleAccounts);
+    const common = filterList(commonAccounts);
+    const other = filterList(otherAccounts);
+
+    return (
+      <>
+        {ws.length > 0 && (
+          <SelectGroup>
+            <SelectLabel>Wealthsimple</SelectLabel>
+            {ws.map(acc => (
+              <SelectItem key={acc.id} value={acc.id}>
+                {acc.name} ({formatCurrency(acc.balance || 0)})
+              </SelectItem>
+            ))}
+          </SelectGroup>
         )}
-        {otherAccounts.length > 0 && (
-             <SelectGroup>
-                <SelectLabel>Other</SelectLabel>
-                {otherAccounts.map(acc => (<SelectItem key={acc.id} value={acc.id}>{acc.name}</SelectItem>))}
-            </SelectGroup>
+        {common.length > 0 && (
+          <SelectGroup>
+            <SelectLabel>Commonly Used</SelectLabel>
+            {common.map(acc => (
+              <SelectItem key={acc.id} value={acc.id}>
+                {acc.name} ({formatCurrency(acc.balance || 0)})
+              </SelectItem>
+            ))}
+          </SelectGroup>
         )}
-    </>
-  );
+        {other.length > 0 && (
+          <SelectGroup>
+            <SelectLabel>Other Accounts</SelectLabel>
+            {other.map(acc => (
+              <SelectItem key={acc.id} value={acc.id}>
+                {acc.name} ({formatCurrency(acc.balance || 0)})
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        )}
+      </>
+    );
+  };
+
+  const modeTabs: { id: TransactionMode; label: string; icon: typeof ArrowUpRight; activeClass: string }[] = [
+    {
+      id: 'expense',
+      label: 'Expense',
+      icon: ArrowUpRight,
+      activeClass: 'bg-rose-500 text-white shadow-sm',
+    },
+    {
+      id: 'income',
+      label: 'Income',
+      icon: ArrowDownLeft,
+      activeClass: 'bg-emerald-600 text-white shadow-sm',
+    },
+    {
+      id: 'transfer',
+      label: 'Transfer',
+      icon: ArrowRightLeft,
+      activeClass: 'bg-blue-600 text-white shadow-sm',
+    },
+  ];
+
+  const submitLabel = editingTransaction
+    ? 'Save Changes'
+    : txMode === 'transfer'
+      ? 'Save Transfer'
+      : txMode === 'income'
+        ? isOpeningBalance
+          ? 'Save Opening Balance'
+          : 'Save Income'
+        : isSplitMode
+          ? 'Save Split Expense'
+          : 'Save Expense';
 
   const formContent = (
     <Form {...form}>
-        <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4 h-full flex flex-col">
-          <ScrollArea className={cn(isPage ? "flex-grow" : "h-[65vh] pr-4")}>
-            <div className="space-y-4">
-                <div className="grid grid-cols-2 gap-4">
-                    {!isOpeningBalance && (
-                        <FormField
-                            control={form.control}
-                            name="isIOUPayment"
-                            render={({ field }) => (
-                                <FormItem className="flex flex-row items-center justify-between rounded-lg border p-3 shadow-sm">
-                                    <div className="space-y-0.5">
-                                        <FormLabel className="flex items-center gap-2">
-                                            <Handshake className="h-5 w-5" />
-                                            <span>Paid by IOU</span>
-                                            <Popover>
-                                                <PopoverTrigger asChild>
-                                                    <Button type="button" variant="ghost" className="h-6 w-6 p-0 hover:bg-transparent text-muted-foreground hover:text-primary">
-                                                        <Info className="h-4 w-4" />
-                                                    </Button>
-                                                </PopoverTrigger>
-                                                <PopoverContent className="w-80" side="top" align="start">
-                                                    <h4 className="font-semibold leading-none mb-2 text-primary">Splitwise / IOU Guide</h4>
-                                                    <div className="text-xs text-muted-foreground space-y-2">
-                                                        <div>
-                                                            <h5 className="font-semibold text-foreground">If You Paid (Partner owes half):</h5>
-                                                            <p className="pl-1">1. Keep this switch <b>OFF</b>.</p>
-                                                            <p className="pl-1">2. Select the card/account you paid with.</p>
-                                                            <p className="pl-1">3. Enter the <b>full transaction amount</b>.</p>
-                                                            <p className="pl-1">4. Add 2 splits:</p>
-                                                            <p className="pl-2">• <b>Expense:</b> Your half (e.g. Groceries).</p>
-                                                            <p className="pl-2">• <b>Transfer:</b> Partner's half (Destination: <b>Splitwise</b>).</p>
-                                                        </div>
-                                                        <div className="pt-1 border-t">
-                                                            <h5 className="font-semibold text-foreground">If Your Partner Paid (You owe half):</h5>
-                                                            <p className="pl-1">1. Turn this switch <b>ON</b>.</p>
-                                                            <p className="pl-1">2. Set "Paid By" to <b>Splitwise</b>.</p>
-                                                            <p className="pl-1">3. Enter <b>your half of the cost</b> as the total.</p>
-                                                            <p className="pl-1">4. Select the category for the expense.</p>
-                                                        </div>
-                                                    </div>
-                                                </PopoverContent>
-                                            </Popover>
-                                        </FormLabel>
-                                    </div>
-                                    <FormControl><Switch checked={field.value} onCheckedChange={field.onChange} /></FormControl>
-                                </FormItem>
-                            )}
-                        />
-                    )}
-                    {!isIOUPayment && (
-                        <FormField
-                            control={form.control}
-                            name="isOpeningBalance"
-                            render={({ field }) => (
-                                <FormItem className="flex flex-row items-center justify-between rounded-lg border p-3 shadow-sm">
-                                    <div className="space-y-0.5">
-                                        <FormLabel className="flex items-center gap-2">
-                                            <Info className="h-5 w-5" />
-                                            <span>Opening Balance</span>
-                                        </FormLabel>
-                                    </div>
-                                    <FormControl>
-                                        <Switch 
-                                            checked={field.value} 
-                                            onCheckedChange={(checked) => {
-                                                field.onChange(checked);
-                                                if (checked) {
-                                                    form.setValue('isIOUPayment', false);
-                                                    form.setValue('sourceAccountId', '');
-                                                    form.setValue('description', 'Opening Balance');
-                                                    form.setValue('splits', [{
-                                                        id: Math.random().toString(36).substring(2, 9),
-                                                        type: 'income',
-                                                        amount: form.getValues('amount') || 0,
-                                                        destinationAccountId: ''
-                                                    }]);
-                                                } else {
-                                                    form.setValue('description', '');
-                                                    form.setValue('splits', []);
-                                                }
-                                            }} 
-                                        />
-                                    </FormControl>
-                                </FormItem>
-                            )}
-                        />
-                    )}
-                </div>
+      <form onSubmit={form.handleSubmit(onSubmit)} className="flex flex-col flex-1 min-h-0 gap-4">
+        {/* Top Segmented Transaction Type Selector */}
+        <div
+          className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-secondary/70 border border-border/70 shrink-0"
+          role="tablist"
+          aria-label="Transaction type"
+        >
+          {modeTabs.map(tab => {
+            const Icon = tab.icon;
+            const isActive = txMode === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => handleModeChange(tab.id)}
+                className={cn(
+                  'h-10 rounded-lg text-sm font-semibold flex items-center justify-center gap-1.5 transition-all',
+                  isActive
+                    ? tab.activeClass
+                    : 'text-muted-foreground hover:text-foreground hover:bg-background/50'
+                )}
+              >
+                <Icon className="h-4 w-4" aria-hidden="true" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
 
-                <div className="grid grid-cols-2 gap-4">
-                    <FormField control={form.control} name="date" render={({ field }) => (
-                        <FormItem>
-                        <FormLabel>Date</FormLabel>
-                        <FormControl><Input type="date" {...field} /></FormControl>
+        <ScrollArea className={cn(isPage ? 'flex-grow' : 'max-h-[60vh] pr-3')}>
+          <div className="space-y-4 pb-2">
+            {/* ==================== TRANSFER MODE ==================== */}
+            {txMode === 'transfer' && (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] gap-2 items-end">
+                  <FormField
+                    control={form.control}
+                    name="sourceAccountId"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>From Account</FormLabel>
+                        <Select onValueChange={field.onChange} value={field.value || ''}>
+                          <FormControl>
+                            <SelectTrigger>
+                              <SelectValue placeholder="Source account" />
+                            </SelectTrigger>
+                          </FormControl>
+                          <SelectContent>{renderAccountOptions()}</SelectContent>
+                        </Select>
                         <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  {!isSplitMode && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      onClick={handleSwapTransferAccounts}
+                      title="Swap source and destination"
+                      aria-label="Swap source and destination accounts"
+                      className="h-10 w-10 text-muted-foreground hover:text-foreground hidden sm:inline-flex"
+                    >
+                      <ArrowRightLeft className="h-4 w-4" />
+                    </Button>
+                  )}
+
+                  {!isSplitMode ? (
+                    <FormField
+                      control={form.control}
+                      name="destinationAccountId"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>To Account</FormLabel>
+                          <Select onValueChange={field.onChange} value={field.value || ''}>
+                            <FormControl>
+                              <SelectTrigger>
+                                <SelectValue placeholder="Destination account" />
+                              </SelectTrigger>
+                            </FormControl>
+                            <SelectContent>
+                              {renderAccountOptions(form.watch('sourceAccountId'))}
+                            </SelectContent>
+                          </Select>
+                          <FormMessage />
                         </FormItem>
-                    )}
+                      )}
                     />
-                    {isOpeningBalance ? (
-                        <FormField control={form.control} name="splits.0.destinationAccountId" render={({ field }) => (
-                            <FormItem>
-                                <FormLabel>Account</FormLabel>
-                                <Select onValueChange={field.onChange} value={field.value} defaultValue={field.value}>
-                                    <FormControl><SelectTrigger><SelectValue placeholder="Select an account" /></SelectTrigger></FormControl>
-                                    <SelectContent>
-                                        {renderAccountOptions()}
-                                    </SelectContent>
-                                </Select>
-                                <FormMessage />
-                            </FormItem>
-                        )}/>
-                    ) : isIOUPayment ? (
-                        <FormField control={form.control} name="paidById" render={({ field }) => (
-                            <FormItem>
-                                <FormLabel>Paid By</FormLabel>
-                                <Select onValueChange={field.onChange} value={field.value} defaultValue={field.value}>
-                                    <FormControl><SelectTrigger><SelectValue placeholder="Select who paid" /></SelectTrigger></FormControl>
-                                    <SelectContent>
-                                        {iouAccounts.map(acc => (<SelectItem key={acc.id} value={acc.id}>{acc.name}</SelectItem>))}
-                                    </SelectContent>
-                                </Select>
-                                <FormMessage />
-                            </FormItem>
-                        )}/>
-                    ) : hasOnlyIncome ? null : (
-                        <FormField control={form.control} name="sourceAccountId" render={({ field }) => (
-                            <FormItem>
-                                <FormLabel>Source Account</FormLabel>
-                                <Select onValueChange={field.onChange} value={field.value} defaultValue={field.value}>
-                                    <FormControl><SelectTrigger><SelectValue placeholder="Select an account" /></SelectTrigger></FormControl>
-                                    <SelectContent>
-                                        {renderAccountOptions()}
-                                    </SelectContent>
-                                </Select>
-                                <FormMessage />
-                            </FormItem>
-                        )}/>
-                    )}
+                  ) : (
+                    <div className="text-xs text-muted-foreground pb-2.5">
+                      Destinations set per split below
+                    </div>
+                  )}
                 </div>
-                 <FormField control={form.control} name="amount" render={({ field }) => (
-                     <FormItem>
-                     <FormLabel>Total Transaction Amount</FormLabel>
-                     <div className="relative flex rounded-md shadow-sm w-full">
-                         <FormControl>
-                             <Input type="number" step="0.01" {...field} className="pr-10" />
-                         </FormControl>
-                         <Button
-                             type="button"
-                             variant="ghost"
-                             size="icon"
-                             onClick={() => handleOpenCalculator('amount')}
-                             className="absolute right-1 top-1 h-8 w-8 text-muted-foreground hover:text-primary hover:bg-transparent"
-                         >
-                             <CalcIcon className="h-4 w-4" />
-                         </Button>
-                     </div>
-                     <FormMessage />
-                     </FormItem>
-                 )}/>
-                {!isOpeningBalance && (
-                    <>
-                         <FormField control={form.control} name="payee" render={({ field }) => (
-                             <FormItem>
-                                 <FormLabel>Payee</FormLabel>
-                                 <FormControl>
-                                     <>
-                                         <Input 
-                                             list="payees-list"
-                                             placeholder="Enter payee (e.g. Walmart, landlord)..."
-                                             {...field}
-                                         />
-                                         <datalist id="payees-list">
-                                             {payeesList.map(p => (
-                                                 <option key={p} value={p} />
-                                             ))}
-                                         </datalist>
-                                     </>
-                                 </FormControl>
-                                 <FormMessage />
-                             </FormItem>
-                          )}
-                         />
-                         <FormField control={form.control} name="description" render={({ field }) => (
-                            <FormItem>
-                                <div className="flex justify-between items-center">
-                                    <FormLabel>Description</FormLabel>
-                                     <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={copyDescriptionToSplits}>
-                                        <Copy className="mr-1 h-3 w-3" />
-                                        Copy to splits
-                                    </Button>
-                                </div>
-                                <FormControl><Textarea {...field} /></FormControl>
-                                <FormMessage />
-                            </FormItem>
-                         )}
-                        />
- 
-                        <Separator />
-                        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-                            <h4 className="font-medium">Transaction Splits</h4>
-                            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-                                <Button type="button" variant="outline" size="sm" onClick={() => handleAddSplit('expense')} className="flex-1 sm:flex-initial justify-center">
-                                    <User className="mr-2 h-4 w-4" /> Expense
-                                </Button>
-                                <Button type="button" variant="outline" size="sm" onClick={() => handleAddSplit('transfer')} className="flex-1 sm:flex-initial justify-center">
-                                    <Users className="mr-2 h-4 w-4" /> Transfer
-                                </Button>
-                                <Button type="button" variant="outline" size="sm" onClick={() => handleAddSplit('income')} className="flex-1 sm:flex-initial justify-center">
-                                    <Handshake className="mr-2 h-4 w-4" /> Income
-                                </Button>
-                            </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <FormField
+                    control={form.control}
+                    name="amount"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Amount</FormLabel>
+                        <div className="relative flex rounded-md shadow-xs w-full">
+                          <FormControl>
+                            <Input type="number" step="0.01" placeholder="0.00" {...field} className="pr-10" />
+                          </FormControl>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            aria-label="Open calculator"
+                            onClick={() => handleOpenCalculator('amount')}
+                            className="absolute right-1 top-1 h-8 w-8 text-muted-foreground hover:text-primary hover:bg-transparent"
+                          >
+                            <CalcIcon className="h-4 w-4" />
+                          </Button>
                         </div>
-                    </>
-                )}
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="date"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Date</FormLabel>
+                        <FormControl>
+                          <Input type="date" {...field} />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
+
+                <FormField
+                  control={form.control}
+                  name="description"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        Note / Description{' '}
+                        <span className="text-xs font-normal text-muted-foreground">(Optional)</span>
+                      </FormLabel>
+                      <FormControl>
+                        <Input
+                          placeholder="Auto-fills From → To if left blank"
+                          {...field}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <div className="flex items-center justify-between rounded-lg border p-3 bg-secondary/25">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2 text-sm font-medium">
+                      <Split className="h-4 w-4 text-muted-foreground" />
+                      <span>Split / Link Transfer to Budget Categories</span>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Optional — turn on only if splitting across multiple accounts or budget categories.
+                    </p>
+                  </div>
+                  <Switch checked={isSplitMode} onCheckedChange={handleToggleSplitMode} />
+                </div>
+              </>
+            )}
+
+            {/* ==================== INCOME MODE ==================== */}
+            {txMode === 'income' && (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <FormField
+                    control={form.control}
+                    name="destinationAccountId"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Deposit To Account</FormLabel>
+                        <Select onValueChange={field.onChange} value={field.value || ''}>
+                          <FormControl>
+                            <SelectTrigger>
+                              <SelectValue placeholder="Select account" />
+                            </SelectTrigger>
+                          </FormControl>
+                          <SelectContent>{renderAccountOptions()}</SelectContent>
+                        </Select>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="date"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Date</FormLabel>
+                        <FormControl>
+                          <Input type="date" {...field} />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <FormField
+                    control={form.control}
+                    name="amount"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Amount</FormLabel>
+                        <div className="relative flex rounded-md shadow-xs w-full">
+                          <FormControl>
+                            <Input type="number" step="0.01" placeholder="0.00" {...field} className="pr-10" />
+                          </FormControl>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            aria-label="Open calculator"
+                            onClick={() => handleOpenCalculator('amount')}
+                            className="absolute right-1 top-1 h-8 w-8 text-muted-foreground hover:text-primary hover:bg-transparent"
+                          >
+                            <CalcIcon className="h-4 w-4" />
+                          </Button>
+                        </div>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  {!isOpeningBalance && (
+                    <FormField
+                      control={form.control}
+                      name="payee"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>Source / Payee</FormLabel>
+                          <FormControl>
+                            <>
+                              <Input
+                                list="payees-list"
+                                placeholder="e.g., Employer, Refund..."
+                                {...field}
+                              />
+                              <datalist id="payees-list">
+                                {payeesList.map(p => (
+                                  <option key={p} value={p} />
+                                ))}
+                              </datalist>
+                            </>
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  )}
+                </div>
 
                 {!isOpeningBalance && (
-                    <div className="space-y-3">
-                        {fields.map((field, index) => {
-                            const split = form.watch(`splits.${index}`);
-                            const rawBreakdownOptions = getBreakdownOptions(split.categoryId || '');
-                            const currentBudgetItemName = form.watch(`splits.${index}.budgetItemName`);
+                  <FormField
+                    control={form.control}
+                    name="description"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>
+                          Description{' '}
+                          <span className="text-xs font-normal text-muted-foreground">(Optional)</span>
+                        </FormLabel>
+                        <FormControl>
+                          <Input placeholder="Uses Source / Payee if left blank" {...field} />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                )}
 
-                            const breakdownOptions = [...rawBreakdownOptions];
-                            if (currentBudgetItemName && !breakdownOptions.some(opt => opt.name === currentBudgetItemName)) {
-                              breakdownOptions.unshift({ name: currentBudgetItemName });
+                <FormField
+                  control={form.control}
+                  name="isOpeningBalance"
+                  render={({ field }) => (
+                    <FormItem className="flex flex-row items-center justify-between rounded-lg border p-3 bg-secondary/25">
+                      <div className="space-y-0.5">
+                        <FormLabel className="flex items-center gap-2 text-sm">
+                          <Info className="h-4 w-4 text-muted-foreground" />
+                          <span>Opening Balance</span>
+                        </FormLabel>
+                        <p className="text-xs text-muted-foreground">
+                          Use this to set a starting balance on an account.
+                        </p>
+                      </div>
+                      <FormControl>
+                        <Switch
+                          checked={field.value}
+                          onCheckedChange={(checked) => {
+                            field.onChange(checked);
+                            if (checked) {
+                              form.setValue('description', 'Opening Balance');
+                              form.setValue('payee', '');
+                            } else {
+                              form.setValue('description', '');
                             }
-                            
-                            return (
-                                <Card key={field.id} className="bg-secondary/50">
-                                    <CardHeader className="p-3 flex flex-row items-center justify-between">
-                                        <CardTitle className="text-base">{split.type === 'expense' ? 'Expense' : split.type === 'transfer' ? 'Transfer' : 'Income'}</CardTitle>
-                                        <div className="flex items-center">
-                                           <Popover>
-                                                <PopoverTrigger asChild>
-                                                    <Button type="button" variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground"><Info className="h-4 w-4" /></Button>
-                                                </PopoverTrigger>
-                                                <PopoverContent className="w-[350px] p-0" align="end">
-                                                   <Calculator onUseResult={handleUseCalculatorResult(index)} />
-                                                </PopoverContent>
-                                            </Popover>
-                                            <Button type="button" variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => remove(index)}>
-                                                <Trash2 className="h-4 w-4" />
-                                            </Button>
-                                        </div>
-                                    </CardHeader>
-                                    <CardContent className="p-3 pt-0 grid gap-3">
-                                         <FormField control={form.control} name={`splits.${index}.amount`} render={({ field }) => (
-                                            <FormItem>
-                                                <FormLabel>Amount</FormLabel>
-                                                <div className="relative flex rounded-md shadow-sm w-full">
-                                                    <FormControl>
-                                                        <Input type="number" step="0.01" {...field} className="pr-10" />
-                                                    </FormControl>
-                                                    <Button
-                                                        type="button"
-                                                        variant="ghost"
-                                                        size="icon"
-                                                        onClick={() => handleOpenCalculator(`splits.${index}.amount` as const)}
-                                                        className="absolute right-1 top-1 h-8 w-8 text-muted-foreground hover:text-primary hover:bg-transparent"
-                                                    >
-                                                        <CalcIcon className="h-4 w-4" />
-                                                    </Button>
-                                                </div>
-                                                <FormMessage />
-                                            </FormItem>
-                                        )}/>
-                                          {(split.type === 'expense' || split.type === 'transfer' || split.type === 'income') && (
-                                            <>
-                                               <FormField control={form.control} name={`splits.${index}.categoryId`} render={({ field }) => (
-                                                    <FormItem>
-                                                        <FormLabel>Category</FormLabel>
-                                                        <Select 
-                                                            onValueChange={(val) => {
-                                                                field.onChange(val);
-                                                                form.setValue(`splits.${index}.budgetItemName`, '');
-                                                                form.setValue(`splits.${index}.sinkingFundId`, '');
-                                                            }} 
-                                                            value={field.value} 
-                                                            defaultValue={field.value}
-                                                        >
-                                                            <FormControl>
-                                                            <SelectTrigger><SelectValue placeholder="Select a category" /></SelectTrigger>
-                                                            </FormControl>
-                                                            <SelectContent>
-                                                                {categoryTree.map(node => (
-                                                                    <SelectGroup key={node.id}>
-                                                                        <SelectItem value={node.id} className="font-semibold">{node.name}</SelectItem>
-                                                                        {renderCategoryOptions(node.children, 1)}
-                                                                    </SelectGroup>
-                                                                ))}
-                                                            </SelectContent>
-                                                        </Select>
-                                                        <FormMessage />
-                                                    </FormItem>
-                                               )}/>
-                                               {breakdownOptions.length > 0 && (
-                                                    <FormField control={form.control} name={`splits.${index}.budgetItemName`} render={({ field }) => (
-                                                        <FormItem>
-                                                            <FormLabel>Budget Item</FormLabel>
-                                                            <Select 
-                                                                onValueChange={(val) => {
-                                                                    field.onChange(val);
-                                                                    const selectedOpt = breakdownOptions.find((opt: any) => opt.name === val);
-                                                                    if (selectedOpt?.sinkingFundId) {
-                                                                        form.setValue(`splits.${index}.sinkingFundId`, selectedOpt.sinkingFundId);
-                                                                    } else {
-                                                                        const sfMatch = sinkingFunds.find(sf => sf.name === val);
-                                                                        if (sfMatch && (split.categoryId === SINKING_FUNDS_CATEGORY_ID || categories.find(c => c.id === split.categoryId)?.name?.toLowerCase().trim() === 'sinking funds')) {
-                                                                            form.setValue(`splits.${index}.sinkingFundId`, sfMatch.id);
-                                                                        } else {
-                                                                            form.setValue(`splits.${index}.sinkingFundId`, '');
-                                                                        }
-                                                                    }
-                                                                }} 
-                                                                value={field.value} 
-                                                                defaultValue={field.value}
-                                                            >
-                                                                <FormControl>
-                                                                <SelectTrigger><SelectValue placeholder="Select a specific item" /></SelectTrigger>
-                                                                </FormControl>
-                                                                <SelectContent>
-                                                                    {breakdownOptions.map((opt: any) => (
-                                                                        <SelectItem key={opt.sinkingFundId ? `sf-${opt.sinkingFundId}` : opt.name} value={opt.name}>
-                                                                            {opt.label || opt.name}
-                                                                        </SelectItem>
-                                                                    ))}
-                                                                </SelectContent>
-                                                            </Select>
-                                                            <FormMessage />
-                                                        </FormItem>
-                                                    )}/>
-                                               )}
-                                            </>
-                                          )}
-                                          {(split.type === 'transfer' || split.type === 'income') && (
-                                              <FormField control={form.control} name={`splits.${index}.destinationAccountId`} render={({ field }) => (
-                                                <FormItem>
-                                                <FormLabel>Destination Account</FormLabel>
-                                                <Select onValueChange={field.onChange} value={field.value} defaultValue={field.value}>
-                                                    <FormControl>
-                                                    <SelectTrigger><SelectValue placeholder="Select an account" /></SelectTrigger>
-                                                    </FormControl>
-                                                    <SelectContent>
-                                                        {renderAccountOptions()}
-                                                    </SelectContent>
-                                                </Select>
-                                                <FormMessage />
-                                                </FormItem>
-                                             )}/>
-                                          )}
-                                    </CardContent>
-                                </Card>
-                            )
-                        })}
-                    </div>
+                          }}
+                        />
+                      </FormControl>
+                    </FormItem>
+                  )}
+                />
+              </>
+            )}
+
+            {/* ==================== EXPENSE MODE ==================== */}
+            {txMode === 'expense' && (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <FormField
+                    control={form.control}
+                    name="amount"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{isSplitMode ? 'Total Amount' : 'Amount'}</FormLabel>
+                        <div className="relative flex rounded-md shadow-xs w-full">
+                          <FormControl>
+                            <Input type="number" step="0.01" placeholder="0.00" {...field} className="pr-10" />
+                          </FormControl>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            aria-label="Open calculator"
+                            onClick={() => handleOpenCalculator('amount')}
+                            className="absolute right-1 top-1 h-8 w-8 text-muted-foreground hover:text-primary hover:bg-transparent"
+                          >
+                            <CalcIcon className="h-4 w-4" />
+                          </Button>
+                        </div>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="date"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Date</FormLabel>
+                        <FormControl>
+                          <Input type="date" {...field} />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {isIOUPayment ? (
+                    <FormField
+                      control={form.control}
+                      name="paidById"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>Paid By (IOU)</FormLabel>
+                          <Select onValueChange={field.onChange} value={field.value || ''}>
+                            <FormControl>
+                              <SelectTrigger>
+                                <SelectValue placeholder="Select who paid" />
+                              </SelectTrigger>
+                            </FormControl>
+                            <SelectContent>
+                              {iouAccounts.map(acc => (
+                                <SelectItem key={acc.id} value={acc.id}>
+                                  {acc.name}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  ) : (
+                    <FormField
+                      control={form.control}
+                      name="sourceAccountId"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>Paid From Account</FormLabel>
+                          <Select onValueChange={field.onChange} value={field.value || ''}>
+                            <FormControl>
+                              <SelectTrigger>
+                                <SelectValue placeholder="Select account" />
+                              </SelectTrigger>
+                            </FormControl>
+                            <SelectContent>{renderAccountOptions()}</SelectContent>
+                          </Select>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  )}
+
+                  <FormField
+                    control={form.control}
+                    name="payee"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Payee</FormLabel>
+                        <FormControl>
+                          <>
+                            <Input
+                              list="payees-list"
+                              placeholder="e.g., Grocery Store, Tim Hortons..."
+                              {...field}
+                            />
+                            <datalist id="payees-list">
+                              {payeesList.map(p => (
+                                <option key={p} value={p} />
+                              ))}
+                            </datalist>
+                          </>
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
+
+                {/* Single-expense Category + Budget Item directly inline */}
+                {!isSplitMode && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <FormField
+                      control={form.control}
+                      name="categoryId"
+                      render={({ field }) => (
+                        <FormItem className={singleBreakdownOptions.length === 0 ? 'sm:col-span-2' : undefined}>
+                          <FormLabel>Category</FormLabel>
+                          <Select
+                            onValueChange={(val) => {
+                              field.onChange(val);
+                              form.setValue('budgetItemName', '');
+                              form.setValue('sinkingFundId', '');
+                            }}
+                            value={field.value || ''}
+                          >
+                            <FormControl>
+                              <SelectTrigger>
+                                <SelectValue placeholder="Select a category" />
+                              </SelectTrigger>
+                            </FormControl>
+                            <SelectContent>
+                              {categoryTree.map(node => (
+                                <SelectGroup key={node.id}>
+                                  {renderCategoryOptions([node], 0)}
+                                </SelectGroup>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+
+                    {singleBreakdownOptions.length > 0 && (
+                      <FormField
+                        control={form.control}
+                        name="budgetItemName"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Budget Item / Sinking Fund</FormLabel>
+                            <Select
+                              onValueChange={(val) => {
+                                field.onChange(val);
+                                const selectedOpt = singleBreakdownOptions.find(opt => opt.name === val);
+                                form.setValue(
+                                  'sinkingFundId',
+                                  selectedOpt?.sinkingFundId || resolveSinkingFundId(val)
+                                );
+                              }}
+                              value={field.value || ''}
+                            >
+                              <FormControl>
+                                <SelectTrigger>
+                                  <SelectValue placeholder="Select specific item" />
+                                </SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                {singleBreakdownOptions.map(opt => (
+                                  <SelectItem
+                                    key={opt.sinkingFundId ? `sf-${opt.sinkingFundId}` : opt.name}
+                                    value={opt.name}
+                                  >
+                                    {opt.label || opt.name}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    )}
+                  </div>
                 )}
-                {!isOpeningBalance && (
-                    <div className={cn("text-right text-sm font-medium sticky bottom-0 bg-background/80 backdrop-blur-sm py-1 rounded-md", remainingAmount < 0 ? 'text-destructive' : 'text-muted-foreground')}>
-                       Amount left to assign: {new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(remainingAmount)}
+
+                <FormField
+                  control={form.control}
+                  name="description"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>
+                        Notes / Description{' '}
+                        <span className="text-xs font-normal text-muted-foreground">(Optional — defaults to Payee)</span>
+                      </FormLabel>
+                      <FormControl>
+                        <Input placeholder="Optional extra details..." {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                {/* Compact Expense Switches: Split + Paid by IOU */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="flex items-center justify-between rounded-lg border p-3 bg-secondary/25">
+                    <div className="flex items-center gap-2 text-sm font-medium">
+                      <Split className="h-4 w-4 text-muted-foreground" />
+                      <span>Split Transaction</span>
                     </div>
+                    <Switch checked={isSplitMode} onCheckedChange={handleToggleSplitMode} />
+                  </div>
+
+                  <FormField
+                    control={form.control}
+                    name="isIOUPayment"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-3 bg-secondary/25 space-y-0">
+                        <FormLabel className="flex items-center gap-1.5 text-sm font-medium cursor-pointer">
+                          <Handshake className="h-4 w-4 text-muted-foreground" />
+                          <span>Paid by IOU</span>
+                          <Popover>
+                            <PopoverTrigger asChild>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                aria-label="Splitwise and IOU guide"
+                                className="h-5 w-5 p-0 hover:bg-transparent text-muted-foreground hover:text-primary"
+                              >
+                                <Info className="h-3.5 w-3.5" />
+                              </Button>
+                            </PopoverTrigger>
+                            <PopoverContent className="w-80" side="top" align="end">
+                              <h4 className="font-semibold leading-none mb-2 text-primary">
+                                Splitwise / IOU Guide
+                              </h4>
+                              <div className="text-xs text-muted-foreground space-y-2">
+                                <div>
+                                  <h5 className="font-semibold text-foreground">
+                                    If You Paid (Partner owes half):
+                                  </h5>
+                                  <p className="pl-1">1. Keep this switch <b>OFF</b>.</p>
+                                  <p className="pl-1">2. Select your account &amp; enter the <b>full amount</b>.</p>
+                                  <p className="pl-1">3. Turn on <b>Split Transaction</b>:</p>
+                                  <p className="pl-2">• <b>Expense:</b> Your half (e.g. Groceries).</p>
+                                  <p className="pl-2">• <b>Transfer:</b> Partner&apos;s half (Destination: <b>Splitwise</b>).</p>
+                                </div>
+                                <div className="pt-1 border-t">
+                                  <h5 className="font-semibold text-foreground">
+                                    If Partner Paid (You owe half):
+                                  </h5>
+                                  <p className="pl-1">1. Turn this switch <b>ON</b>.</p>
+                                  <p className="pl-1">2. Set &quot;Paid By&quot; to <b>Splitwise</b>.</p>
+                                  <p className="pl-1">3. Enter <b>your half</b> &amp; pick the category.</p>
+                                </div>
+                              </div>
+                            </PopoverContent>
+                          </Popover>
+                        </FormLabel>
+                        <FormControl>
+                          <Switch
+                            checked={field.value}
+                            onCheckedChange={(checked) => {
+                              field.onChange(checked);
+                              if (checked && iouAccounts.length > 0 && !form.getValues('paidById')) {
+                                form.setValue('paidById', iouAccounts[0].id);
+                              }
+                            }}
+                          />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+                </div>
+              </>
+            )}
+
+            {/* ==================== SHARED SPLIT EDITOR (when isSplitMode is ON) ==================== */}
+            {isSplitMode && (txMode === 'expense' || txMode === 'transfer') && (
+              <div className="space-y-3 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-sm font-semibold">Splits</h4>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-xs"
+                      onClick={() => handleAddSplit('expense')}
+                    >
+                      <PlusCircle className="mr-1.5 h-3.5 w-3.5" /> Expense Split
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-xs"
+                      onClick={() => handleAddSplit('transfer')}
+                    >
+                      <PlusCircle className="mr-1.5 h-3.5 w-3.5" /> Transfer Split
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Live split reconciliation bar */}
+                <div
+                  className={cn(
+                    'flex items-center justify-between rounded-lg border px-3 py-2 text-xs font-semibold',
+                    Math.abs(remainingAmount) < 0.01 && Number(totalAmount) > 0
+                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-400'
+                      : remainingAmount < 0
+                        ? 'bg-destructive/10 border-destructive/30 text-destructive'
+                        : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-400'
+                  )}
+                >
+                  <span className="flex items-center gap-1.5">
+                    {Math.abs(remainingAmount) < 0.01 && Number(totalAmount) > 0 ? (
+                      <>
+                        <CheckCircle2 className="h-3.5 w-3.5" /> Splits match total ({formatCurrency(Number(totalAmount))})
+                      </>
+                    ) : remainingAmount > 0 ? (
+                      <>
+                        <AlertCircle className="h-3.5 w-3.5" /> Left to assign: {formatCurrency(remainingAmount)}
+                      </>
+                    ) : (
+                      <>
+                        <AlertCircle className="h-3.5 w-3.5" /> Over total by {formatCurrency(Math.abs(remainingAmount))}
+                      </>
+                    )}
+                  </span>
+                </div>
+
+                <div className="space-y-2.5">
+                  {fields.map((fieldItem, index) => {
+                    const split = form.watch(`splits.${index}`);
+                    if (!split) return null;
+                    const rawBreakdownOptions = getBreakdownOptions(split.categoryId || '');
+                    const currentBudgetItemName = form.watch(`splits.${index}.budgetItemName`);
+                    const breakdownOptions = [...rawBreakdownOptions];
+                    if (
+                      currentBudgetItemName &&
+                      currentBudgetItemName !== 'Default' &&
+                      !breakdownOptions.some(opt => opt.name === currentBudgetItemName)
+                    ) {
+                      breakdownOptions.unshift({ name: currentBudgetItemName, label: currentBudgetItemName });
+                    }
+
+                    return (
+                      <Card key={fieldItem.id} className="bg-secondary/35">
+                        <CardHeader className="p-2.5 flex flex-row items-center justify-between space-y-0">
+                          <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                            Split {index + 1} · {split.type === 'expense' ? 'Expense' : 'Transfer'}
+                          </CardTitle>
+                          <div className="flex items-center gap-1">
+                            <Popover>
+                              <PopoverTrigger asChild>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-7 w-7 text-muted-foreground"
+                                  title="Inline calculator"
+                                >
+                                  <CalcIcon className="h-3.5 w-3.5" />
+                                </Button>
+                              </PopoverTrigger>
+                              <PopoverContent className="w-[340px] p-0" align="end">
+                                <Calculator onUseResult={handleUseCalculatorResult(index)} />
+                              </PopoverContent>
+                            </Popover>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7 text-destructive hover:bg-destructive/10"
+                              onClick={() => remove(index)}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        </CardHeader>
+                        <CardContent className="p-2.5 pt-0 grid gap-2.5">
+                          <FormField
+                            control={form.control}
+                            name={`splits.${index}.amount`}
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel className="text-xs">Amount</FormLabel>
+                                <div className="relative flex rounded-md shadow-xs w-full">
+                                  <FormControl>
+                                    <Input type="number" step="0.01" {...field} className="h-9 pr-9 text-sm" />
+                                  </FormControl>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    onClick={() => handleOpenCalculator(`splits.${index}.amount` as const)}
+                                    className="absolute right-0.5 top-0.5 h-8 w-8 text-muted-foreground hover:text-primary hover:bg-transparent"
+                                  >
+                                    <CalcIcon className="h-3.5 w-3.5" />
+                                  </Button>
+                                </div>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+
+                          {split.type === 'expense' ? (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              <FormField
+                                control={form.control}
+                                name={`splits.${index}.categoryId`}
+                                render={({ field }) => (
+                                  <FormItem className={breakdownOptions.length === 0 ? 'sm:col-span-2' : undefined}>
+                                    <FormLabel className="text-xs">Category</FormLabel>
+                                    <Select
+                                      onValueChange={(val) => {
+                                        field.onChange(val);
+                                        form.setValue(`splits.${index}.budgetItemName`, '');
+                                        form.setValue(`splits.${index}.sinkingFundId`, '');
+                                      }}
+                                      value={field.value || ''}
+                                    >
+                                      <FormControl>
+                                        <SelectTrigger className="h-9 text-xs">
+                                          <SelectValue placeholder="Select a category" />
+                                        </SelectTrigger>
+                                      </FormControl>
+                                      <SelectContent>
+                                        {categoryTree.map(node => (
+                                          <SelectGroup key={node.id}>
+                                            {renderCategoryOptions([node], 0)}
+                                          </SelectGroup>
+                                        ))}
+                                      </SelectContent>
+                                    </Select>
+                                    <FormMessage />
+                                  </FormItem>
+                                )}
+                              />
+
+                              {breakdownOptions.length > 0 && (
+                                <FormField
+                                  control={form.control}
+                                  name={`splits.${index}.budgetItemName`}
+                                  render={({ field }) => (
+                                    <FormItem>
+                                      <FormLabel className="text-xs">Budget Item / Sinking Fund</FormLabel>
+                                      <Select
+                                        onValueChange={(val) => {
+                                          field.onChange(val);
+                                          const selectedOpt = breakdownOptions.find((opt: any) => opt.name === val);
+                                          form.setValue(
+                                            `splits.${index}.sinkingFundId`,
+                                            selectedOpt?.sinkingFundId || resolveSinkingFundId(val)
+                                          );
+                                        }}
+                                        value={field.value || ''}
+                                      >
+                                        <FormControl>
+                                          <SelectTrigger className="h-9 text-xs">
+                                            <SelectValue placeholder="Select specific item" />
+                                          </SelectTrigger>
+                                        </FormControl>
+                                        <SelectContent>
+                                          {breakdownOptions.map((opt: any) => (
+                                            <SelectItem
+                                              key={opt.sinkingFundId ? `sf-${opt.sinkingFundId}` : opt.name}
+                                              value={opt.name}
+                                            >
+                                              {opt.label || opt.name}
+                                            </SelectItem>
+                                          ))}
+                                        </SelectContent>
+                                      </Select>
+                                      <FormMessage />
+                                    </FormItem>
+                                  )}
+                                />
+                              )}
+                            </div>
+                          ) : (
+                            <FormField
+                              control={form.control}
+                              name={`splits.${index}.destinationAccountId`}
+                              render={({ field }) => (
+                                <FormItem>
+                                  <FormLabel className="text-xs">Destination Account</FormLabel>
+                                  <Select onValueChange={field.onChange} value={field.value || ''}>
+                                    <FormControl>
+                                      <SelectTrigger className="h-9 text-xs">
+                                        <SelectValue placeholder="Select destination account" />
+                                      </SelectTrigger>
+                                    </FormControl>
+                                    <SelectContent>
+                                      {renderAccountOptions(form.watch('sourceAccountId'))}
+                                    </SelectContent>
+                                  </Select>
+                                  <FormMessage />
+                                </FormItem>
+                              )}
+                            />
+                          )}
+                        </CardContent>
+                      </Card>
+                    );
+                  })}
+                </div>
+                {form.formState.errors.splits?.message && (
+                  <p className="text-xs font-medium text-destructive">
+                    {form.formState.errors.splits.message}
+                  </p>
                 )}
-            </div>
-          </ScrollArea>
-           <DialogFooter className={cn(isPage && "mt-auto")}>
-              <Button type="submit" disabled={isSubmitting}>
-                {isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                {editingTransaction ? 'Save Changes' : 'Add Transaction'}
-              </Button>
-            </DialogFooter>
-        </form>
+              </div>
+            )}
+          </div>
+        </ScrollArea>
+
+        <DialogFooter className={cn('shrink-0 pt-2 border-t', isPage && 'mt-auto')}>
+          <Button type="submit" disabled={isSubmitting} className="w-full sm:w-auto">
+            {isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            {submitLabel}
+          </Button>
+        </DialogFooter>
+      </form>
     </Form>
-  )
-  
+  );
+
   if (isPage) return formContent;
 
   return (
     <>
-      <Dialog 
-        open={open && !isMinimized} 
+      <Dialog
+        open={open && !isMinimized}
         onOpenChange={(newOpen) => {
           if (!newOpen) {
             handleRequestClose();
@@ -934,8 +1862,8 @@ export function TransactionForm({ open, onOpenChange, accounts, addTransaction, 
           }
         }}
       >
-        <DialogContent 
-          className="sm:max-w-xl max-h-[90vh] flex flex-col"
+        <DialogContent
+          className="sm:max-w-xl max-h-[90vh] flex flex-col overflow-hidden"
           onPointerDownOutside={(e) => e.preventDefault()}
           onInteractOutside={(e) => e.preventDefault()}
           onEscapeKeyDown={(e) => {
@@ -954,10 +1882,10 @@ export function TransactionForm({ open, onOpenChange, accounts, addTransaction, 
             <Minus className="h-4 w-4" />
             <span className="sr-only">Minimize</span>
           </button>
-          <DialogHeader className="pr-16">
-            <DialogTitle>{editingTransaction ? 'Edit Transaction' : 'Add New Transaction'}</DialogTitle>
+          <DialogHeader className="pr-16 shrink-0">
+            <DialogTitle>{editingTransaction ? 'Edit Transaction' : 'Add Transaction'}</DialogTitle>
             <DialogDescription>
-              Enter transaction details and split it across categories or transfers.
+              Choose the transaction type first — only the relevant fields will be shown.
             </DialogDescription>
           </DialogHeader>
           {formContent}
@@ -977,10 +1905,10 @@ export function TransactionForm({ open, onOpenChange, accounts, addTransaction, 
             </span>
             <Receipt className="h-4 w-4 text-primary" />
             <span className="text-foreground font-medium max-w-[150px] sm:max-w-[220px] truncate">
-              {form.watch('description') || (editingTransaction ? 'Editing Transaction' : 'New Transaction')}
+              {form.watch('payee') || form.watch('description') || (editingTransaction ? 'Editing Transaction' : `New ${txMode}`)}
             </span>
             <span className="font-semibold text-primary ml-1">
-              {new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(form.watch('amount') || 0)}
+              {formatCurrency(form.watch('amount') || 0)}
             </span>
           </div>
           <div className="flex items-center gap-1 ml-1 border-l pl-2 border-border">
@@ -1030,20 +1958,20 @@ export function TransactionForm({ open, onOpenChange, accounts, addTransaction, 
             <AlertDialogCancel onClick={() => setShowDiscardConfirm(false)}>
               Keep Editing
             </AlertDialogCancel>
-            <Button 
-              type="button" 
-              variant="outline" 
-              onClick={() => { 
-                setShowDiscardConfirm(false); 
-                setIsMinimized(true); 
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setShowDiscardConfirm(false);
+                setIsMinimized(true);
               }}
             >
               <Minus className="mr-1.5 h-4 w-4" />
               Minimize
             </Button>
-            <AlertDialogAction 
-              onClick={handleConfirmDiscard} 
-              className={cn(buttonVariants({ variant: "destructive" }))}
+            <AlertDialogAction
+              onClick={handleConfirmDiscard}
+              className={cn(buttonVariants({ variant: 'destructive' }))}
             >
               Discard
             </AlertDialogAction>

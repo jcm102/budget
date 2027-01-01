@@ -215,6 +215,9 @@ export default function BudgetPage() {
     .reduce((acc, i) => acc + i.amount, 0);
   const currentMonthDebtItems = budgetItems.filter(i => i.type === 'Debt Payments' && !i.isNextMonthView);
   const totalDebtPayments = currentMonthDebtItems.reduce((acc, i) => acc + i.amount, 0);
+  const remainingDebtPayments = currentMonthDebtItems
+    .filter(i => !i.completed)
+    .reduce((acc, i) => acc + i.amount, 0);
   const ccPapDebtPayments = currentMonthDebtItems
     .filter(i => isCcPapPaymentMethod((i as any).paymentMethod))
     .reduce((acc, i) => acc + i.amount, 0);
@@ -466,14 +469,25 @@ export default function BudgetPage() {
                             )}
                         >
                             <h4 className="text-sm text-muted-foreground">Total Debt Payments</h4>
-                            <div className="grid grid-cols-2 gap-2 mt-1.5">
+                            <div className="grid grid-cols-3 gap-2 mt-1.5">
                                 <div>
                                     <span className="text-[11px] text-muted-foreground block">Available</span>
-                                    <span className="text-lg font-semibold leading-tight block">{formatCurrency(availableDebtBudget)}</span>
+                                    <span className="text-base font-semibold leading-tight block tabular-nums">{formatCurrency(availableDebtBudget)}</span>
                                 </div>
                                 <div>
                                     <span className="text-[11px] text-muted-foreground block">Planned</span>
-                                    <span className="text-lg font-semibold leading-tight block">{formatCurrency(totalDebtPayments)}</span>
+                                    <span className="text-base font-semibold leading-tight block tabular-nums">{formatCurrency(totalDebtPayments)}</span>
+                                </div>
+                                <div>
+                                    <span className="text-[11px] text-muted-foreground block">Remaining</span>
+                                    <span className={cn(
+                                        'text-base font-semibold leading-tight block tabular-nums',
+                                        remainingDebtPayments <= 0.005
+                                            ? 'text-emerald-600 dark:text-emerald-400'
+                                            : 'text-primary'
+                                    )}>
+                                        {formatCurrency(remainingDebtPayments)}
+                                    </span>
                                 </div>
                             </div>
                         </button>
