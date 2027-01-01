@@ -99,7 +99,9 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
             isNextMonthView: false,
             isVirtual: true,
             debtId: debt.id,
+            debtType: debt.debtType || 'Credit Card',
             paymentMethod: debt.paymentMethod || null,
+            transactionId: (debt as any).transactionId || null,
           } as any);
         });
 
@@ -118,7 +120,9 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
             isNextMonthView: true,
             isVirtual: true,
             debtId: debt.id,
+            debtType: debt.debtType || 'Credit Card',
             paymentMethod: debt.paymentMethod || null,
+            transactionId: (debt as any).transactionId || null,
           } as any);
         });
 
@@ -198,20 +202,88 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
       const parts = id.split('-');
       const forNextMonth = parts[2] === 'next';
       const debtId = parts.slice(3).join('-');
-      
-      const month = forNextMonth 
+
+      const month = forNextMonth
         ? format(addMonths(parse(selectedMonth + '-01', 'yyyy-MM-dd', new Date()), 1), 'yyyy-MM')
         : selectedMonth;
-        
+
+      const item = budgetItems.find(i => i.id === id) as any;
+
       try {
-        await DebtService.updateDebt(debtId, month, { paid: !completed });
-        await fetchBudgetItems();
+        if (!completed) {
+          let transactionId: string | null = item?.transactionId || null;
+
+          if (db && item && (Number(item.amount) || 0) > 0 && !transactionId) {
+            // Resolve source account from debt paymentMethod (defaulting to Wealthsimple PAP/Clearing Acct.)
+            const accountName = item.paymentMethod || 'Wealthsimple PAP/Clearing Acct.';
+            let sourceAccountId = '';
+            const accQ = query(collection(db, 'transferees'), where('name', '==', accountName), limit(1));
+            const accSnap = await getDocs(accQ);
+            if (!accSnap.empty) {
+              sourceAccountId = accSnap.docs[0].id;
+            } else {
+              const fallbackQ = query(collection(db, 'transferees'), where('name', '==', 'Wealthsimple PAP/Clearing Acct.'), limit(1));
+              const fallbackSnap = await getDocs(fallbackQ);
+              if (!fallbackSnap.empty) {
+                sourceAccountId = fallbackSnap.docs[0].id;
+              }
+            }
+
+            // Resolve Monthly Budget debt category so Monthly Budget Spent updates automatically
+            const categoryNameByDebtType: Record<string, string> = {
+              'Credit Card': 'Credit Cards',
+              'Loan': 'Loans',
+              'Line of Credit': 'Line of Credit',
+            };
+            const targetCatName = categoryNameByDebtType[item.debtType || 'Credit Card'] || 'Credit Cards';
+            let categoryId: string | undefined;
+            const catQ = query(collection(db, 'budget-categories'), where('name', '==', targetCatName), limit(1));
+            const catSnap = await getDocs(catQ);
+            if (!catSnap.empty) {
+              categoryId = catSnap.docs[0].id;
+            }
+
+            const todayMonth = format(new Date(), 'yyyy-MM');
+            const txDate = month === todayMonth ? format(new Date(), 'yyyy-MM-dd') : `${month}-01`;
+            const roundedAmount = Math.round((Number(item.amount) || 0) * 100) / 100;
+
+            const createdTx = await addTransaction(
+              db,
+              {
+                description: `Debt Payment: ${item.description}`,
+                amount: roundedAmount,
+                date: txDate,
+                sourceAccountId: sourceAccountId || undefined,
+                splits: [
+                  {
+                    id: generateUUID(),
+                    type: 'expense' as const,
+                    amount: roundedAmount,
+                    categoryId,
+                    budgetItemName: item.description,
+                  },
+                ],
+              },
+              true
+            );
+            transactionId = createdTx.id;
+          }
+
+          await DebtService.updateDebt(debtId, month, { paid: true, transactionId } as any);
+        } else {
+          if (db && item?.transactionId) {
+            await deleteTransaction(db, item.transactionId);
+          }
+          await DebtService.updateDebt(debtId, month, { paid: false, transactionId: null } as any);
+        }
+
+        await Promise.all([fetchBudgetItems(), fetchAccounts()]);
         onMutation?.();
       } catch (error) {
         console.error('Failed to toggle virtual debt:', error);
         toast({
           title: 'Error',
-          description: 'Failed to update item completion status.',
+          description: 'Failed to update debt payment status.',
           variant: 'destructive',
         });
       }
@@ -399,6 +471,7 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
         if (isSfTransfer) {
           await bulkFundSinkingFunds(selectedMonth);
         }
+        await fetchAccounts();
         onMutation?.();
       } catch (error) {
         console.error('Failed to complete budget item and write transaction:', error);
@@ -425,6 +498,7 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
         if (item.description === 'EFT to Sinking Funds' || item.id.startsWith('sinking-funds-transfer')) {
           await bulkWithdrawSinkingFunds(selectedMonth);
         }
+        await fetchAccounts();
         onMutation?.();
       } catch (error) {
         console.error('Failed to revert budget item completion:', error);
@@ -436,7 +510,7 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
         });
       }
     }
-  }, [budgetItems, toast, db, fetchBudgetItems, selectedMonth, onMutation]);
+  }, [budgetItems, toast, db, fetchBudgetItems, fetchAccounts, selectedMonth, onMutation]);
 
   const cycleBudgetItems = useCallback(async (itemType: BudgetItemType) => {
     if (!db) return;

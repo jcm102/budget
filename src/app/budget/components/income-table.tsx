@@ -72,12 +72,13 @@ const SortableHeader = ({ column, label, sortConfig, requestSort, className }: {
   )
 }
 
-function IncomeTableContent({ items, isLoading, onEdit, onDelete, onReceive }: {
+function IncomeTableContent({ items, isLoading, onEdit, onDelete, onReceive, onUndoReceive }: {
     items: BudgetItem[],
     isLoading: boolean,
     onEdit: (item: BudgetItem) => void,
     onDelete: (id: string) => void,
     onReceive: (item: BudgetItem) => void,
+    onUndoReceive: (item: BudgetItem) => void,
 }) {
     const [sortConfig, setSortConfig] = useState<SortConfig>({ key: 'date', direction: 'ascending' });
 
@@ -160,9 +161,13 @@ function IncomeTableContent({ items, isLoading, onEdit, onDelete, onReceive }: {
                             <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => onEdit(item)}>
                             <Pencil className="h-4 w-4" />
                             </Button>
-                            {!item.completed && (
+                            {!item.completed ? (
                                 <Button variant="ghost" size="icon" className="h-8 w-8 text-green-600 hover:text-green-700 hover:bg-green-50" onClick={() => onReceive(item)} title="Receive Income">
                                 <Check className="h-4 w-4" />
+                                </Button>
+                            ) : (
+                                <Button variant="ghost" size="icon" className="h-8 w-8 bg-emerald-100 text-emerald-700 hover:bg-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400" onClick={() => onUndoReceive(item)} title="Received — click to undo and remove ledger entry">
+                                <Check className="h-4 w-4 stroke-[2.5]" />
                                 </Button>
                             )}
                             <AlertDialog>
@@ -210,7 +215,7 @@ function IncomeTableContent({ items, isLoading, onEdit, onDelete, onReceive }: {
 }
 
 export function IncomeTable({ month, onMutation }: { month: string, onMutation?: () => void }) {
-  const { budgetItems, addBudgetItem, updateBudgetItem, deleteBudgetItem, isLoading } = useBudget(month, onMutation);
+  const { budgetItems, addBudgetItem, updateBudgetItem, deleteBudgetItem, toggleBudgetItemCompleted, isLoading } = useBudget(month, onMutation);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<BudgetItem | null>(null);
 
@@ -244,27 +249,47 @@ export function IncomeTable({ month, onMutation }: { month: string, onMutation?:
   const handleReceive = (item: BudgetItem) => {
     setPaymentConfirmIncome(item);
     setPaymentAmount(item.amount);
-    setPaymentDate(format(new Date(), 'yyyy-MM-dd'));
-    
+    if (item.forNextMonth) {
+      const rawDate = item.date.split('T')[0];
+      setPaymentDate(format(addMonths(parse(rawDate, 'yyyy-MM-dd', new Date()), 1), 'yyyy-MM-01'));
+    } else {
+      setPaymentDate(format(new Date(), 'yyyy-MM-dd'));
+    }
+
     // Use the category already assigned to this budget item
     setPaymentCategoryId(item.budgetCategoryId || '');
-    
-    if (accounts.length > 0) {
-      const preferredAccount = accounts.find(acc => acc.name.toLowerCase().includes('chequing')) 
-        || accounts.find(acc => acc.name.toLowerCase().includes('savings')) 
-        || accounts[0];
+
+    if (item.destinationAccountId && accounts.some(a => a.id === item.destinationAccountId)) {
+      setPaymentDestAccountId(item.destinationAccountId);
+    } else if (accounts.length > 0) {
+      const preferredAccount =
+        accounts.find(acc => acc.name.toLowerCase().includes('clearing')) ||
+        accounts.find(acc => acc.name.toLowerCase().includes('chequing')) ||
+        accounts.find(acc => acc.name.toLowerCase().includes('savings')) ||
+        accounts[0];
       setPaymentDestAccountId(preferredAccount?.id || '');
     } else {
       setPaymentDestAccountId('');
     }
   };
 
+  const handleUndoReceive = async (item: BudgetItem) => {
+    await toggleBudgetItemCompleted(item.id, true);
+    await fetchAccounts();
+    toast({
+      title: 'Income marked unreceived',
+      description: `Reverted "${item.description}" and removed its ledger entry.`,
+    });
+  };
+
   const handleConfirmReceive = async () => {
     if (!paymentConfirmIncome || !db) return;
     setIsSubmittingPayment(true);
     try {
+      const rawPayday = paymentConfirmIncome.date.split('T')[0];
       const transactionData = {
         description: `Income: ${paymentConfirmIncome.description}`,
+        ...(paymentConfirmIncome.forNextMonth ? { notes: `Received ${rawPayday} (for next month's budget)` } : {}),
         amount: paymentAmount,
         date: paymentDate,
         splits: [{
@@ -412,6 +437,7 @@ export function IncomeTable({ month, onMutation }: { month: string, onMutation?:
                 onEdit={handleEdit}
                 onDelete={deleteBudgetItem}
                 onReceive={handleReceive}
+                onUndoReceive={handleUndoReceive}
             />
         </TabsContent>
         <TabsContent value="next">
@@ -421,6 +447,7 @@ export function IncomeTable({ month, onMutation }: { month: string, onMutation?:
                 onEdit={handleEdit}
                 onDelete={deleteBudgetItem}
                 onReceive={handleReceive}
+                onUndoReceive={handleUndoReceive}
             />
         </TabsContent>
       </Tabs>
