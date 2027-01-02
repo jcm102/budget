@@ -280,8 +280,9 @@ export async function syncSinkingFundsBudget(targetMonth?: string, fromCycle?: b
       }
 
       const isMonthAlreadyFunded = items.some(item => item.lastFundedMonth === month);
-      if (isMonthAlreadyFunded && !targetMonth) {
-        // Keep the already-funded month's Monthly Budget intact (don't shrink it to $0)
+      if (isMonthAlreadyFunded) {
+        // Keep the already-funded month's Monthly Budget intact (even when called with targetMonth
+        // from initializeMonthBudget) so it never collapses to $0.
         continue;
       }
 
