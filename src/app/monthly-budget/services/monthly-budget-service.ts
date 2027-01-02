@@ -652,27 +652,12 @@ export async function initializeMonthBudget(db: Firestore, targetMonth: string):
   return runPromise;
 }
 
-export async function checkAndAutoCycle(db: Firestore): Promise<void> {
+export async function checkAndAutoCycle(_db: Firestore): Promise<void> {
+  // No-op: recurring budget items generate fresh per-month instances, debt payments are
+  // stored per-month under debt-items/{id}/months/{month}, and PA payments are computed
+  // live from monthly transactions. Resetting `completed: false` globally from a device's
+  // stale localStorage value previously wiped already-received "forNextMonth" income items.
   if (typeof window === 'undefined') return;
-  const today = new Date();
-  const currentMonthStr = format(today, 'yyyy-MM');
-  const lastCycled = localStorage.getItem('budget_last_cycled_month');
-  
-  if (lastCycled && lastCycled !== currentMonthStr) {
-    console.log(`Auto-cycling overview items for the new month: ${currentMonthStr}`);
-    const batch = writeBatch(db);
-    const qOverview = query(
-      collection(db, 'budget-items'), 
-      where('type', 'in', ['Income', 'Pre-Authorized Payments', 'Debt Payments'])
-    );
-    const snapshot = await getDocs(qOverview);
-    snapshot.forEach(docSnap => {
-      batch.update(docSnap.ref, { completed: false });
-    });
-    
-    await batch.commit();
-    console.log(`Successfully reset checklist items for the new month.`);
-  }
-  
+  const currentMonthStr = format(new Date(), 'yyyy-MM');
   localStorage.setItem('budget_last_cycled_month', currentMonthStr);
 }
