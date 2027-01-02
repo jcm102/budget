@@ -198,6 +198,7 @@ export interface SavingsItem {
   parentId?: string | null;
   monthlyAmount?: number; // Calculated field
   lastFundedAt?: string | null; // ISO string
+  lastFundedMonth?: string | null; // 'yyyy-MM' of the latest month this fund was funded for
   categoryId?: string | null;
   status?: 'active' | 'inactive';
   activatedAt?: string | null;

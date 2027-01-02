@@ -137,6 +137,11 @@ function calculateMonthlyAmount(item: any, targetMonthStr?: string): number {
     }
   }
 
+  const refMonthStr = targetMonthStr || format(refDate, 'yyyy-MM');
+  if (item.lastFundedMonth && item.lastFundedMonth === refMonthStr) {
+    return 0;
+  }
+
   const activeCycle = getActiveCycle(item, refDate);
   const isCustomGoal = item.isCustomGoal;
 
@@ -267,6 +272,12 @@ export async function syncSinkingFundsBudget(targetMonth?: string, fromCycle?: b
         if (oldDocSnap.exists) {
           await oldDocRef.delete();
         }
+        continue;
+      }
+
+      const isMonthAlreadyFunded = items.some(item => item.lastFundedMonth === month);
+      if (isMonthAlreadyFunded && !targetMonth) {
+        // Keep the already-funded month's Monthly Budget intact (don't shrink it to $0)
         continue;
       }
 
@@ -408,6 +419,8 @@ export async function bulkFundSinkingFunds(month: string): Promise<void> {
 
     batch.update(db.collection(SAVINGS_COLLECTION).doc(item.id), {
       amount: (item.amount || 0) + monthly,
+      lastFundedAt: now,
+      lastFundedMonth: month,
     });
     batch.set(db.collection(TRANSACTIONS_COLLECTION).doc(), {
       fundId: item.id,
@@ -432,8 +445,10 @@ export async function bulkFundSinkingFunds(month: string): Promise<void> {
   }
 
   await batch.commit();
-  // Recalculate next month's projections with the updated balances
-  await syncSinkingFundsBudget();
+  // Recalculate next month's projections only (keep the funded month's Monthly Budget frozen)
+  const [y, m] = month.split('-').map(Number);
+  const nextMonthStr = format(addMonths(new Date(y, m - 1, 1), 1), 'yyyy-MM');
+  await syncSinkingFundsBudget(nextMonthStr);
 }
 
 export async function bulkWithdrawSinkingFunds(month: string): Promise<void> {
@@ -472,7 +487,10 @@ export async function bulkWithdrawSinkingFunds(month: string): Promise<void> {
     const depositedAmount = depositsByFund.get(snap.id) || 0;
     const currentAmount = (snap.data() as any).amount || 0;
 
-    batch.update(snap.ref, { amount: Math.max(0, currentAmount - depositedAmount) });
+    batch.update(snap.ref, {
+      amount: Math.max(0, currentAmount - depositedAmount),
+      lastFundedMonth: null,
+    });
     batch.set(db.collection(TRANSACTIONS_COLLECTION).doc(), {
       fundId: snap.id,
       amount: depositedAmount,

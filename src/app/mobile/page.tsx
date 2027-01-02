@@ -52,6 +52,7 @@ const SINKING_FUNDS_CATEGORY_ID = 'KbWSJVpQRZBOTmu8HxjI';
 
 const WEALTHSIMPLE_ACCOUNT_ORDER = [
   'Wealthsimple Spending',
+  'Splitwise',
   'Wealthsimple PAP/Clearing Acct.',
   'Wealthsimple (CC PAP)',
   'Wealthsimple Sinking Funds',
@@ -89,6 +90,16 @@ interface AccountCardTheme {
 function getAccountCardTheme(acc: AccountDetails): AccountCardTheme {
   const n = (acc.name || '').trim().toLowerCase();
 
+  if (acc.type === 'IOU' || n.includes('splitwise')) {
+    return {
+      shortLabel: 'Splitwise',
+      badge: 'IOU · Shared',
+      gradient: 'from-emerald-950 via-teal-900 to-slate-950',
+      glow: 'bg-teal-300/25',
+      accentText: 'text-teal-300',
+      icon: Handshake,
+    };
+  }
   if (n.includes('spending')) {
     return {
       shortLabel: 'Spending',
@@ -250,6 +261,14 @@ export default function MobileTransactionPage() {
 
   // Filter to find IOU accounts
   const iouAccounts = useMemo(() => accounts.filter(a => a.type === 'IOU'), [accounts]);
+  const splitwiseAccount = useMemo(
+    () =>
+      iouAccounts.find(a => a.name.trim().toLowerCase() === 'splitwise') ||
+      accounts.find(a => a.name.trim().toLowerCase().includes('splitwise')) ||
+      iouAccounts[0] ||
+      null,
+    [iouAccounts, accounts]
+  );
 
   // Build sorted leaf categories with "Parent › Child" labels for clean mobile picking
   const { leafCategories, categoryLabelMap } = useMemo(() => {
@@ -400,20 +419,27 @@ export default function MobileTransactionPage() {
       selectedMonthString === nowMonthStr
         ? format(new Date(), 'yyyy-MM-dd')
         : `${selectedMonthString}-01`;
+    const activeAcct = accounts.find(a => a.id === selectedAccountId);
+    const isIouSelected = activeView === 'expense' && activeAcct?.type === 'IOU';
+    const defaultCashAccountId =
+      activeAcct?.type === 'IOU'
+        ? (filteredAccounts.find(a => a.type !== 'IOU')?.id || selectedAccountId)
+        : selectedAccountId;
+
     setAmount('');
     setDescription('');
-    setDestinationAccountId('');
-    setFormAccountId(selectedAccountId);
+    setDestinationAccountId(activeView === 'transfer' && activeAcct?.type === 'IOU' ? activeAcct.id : '');
+    setFormAccountId(defaultCashAccountId);
     setDate(defaultDate);
-    setIsIOUPayment(false);
-    setPaidById('');
+    setIsIOUPayment(isIouSelected);
+    setPaidById(isIouSelected && activeAcct ? activeAcct.id : '');
     setBudgetItemName('');
     setIsSplitTransaction(false);
     setSplits([]);
     if (leafCategories.length > 0) {
       setCategoryId(leafCategories[0].id);
     }
-  }, [activeView, leafCategories, selectedAccountId, selectedMonthString]);
+  }, [activeView, leafCategories, selectedAccountId, selectedMonthString, accounts]);
 
   // Reset budgetItemName when category changes
   useEffect(() => {
@@ -431,18 +457,19 @@ export default function MobileTransactionPage() {
   const accountStatsMap = useMemo(() => {
     const map = new Map<string, { count: number; outflows: number; inflows: number }>();
     for (const tx of transactions) {
-      if (tx.sourceAccountId) {
-        const cur = map.get(tx.sourceAccountId) || { count: 0, outflows: 0, inflows: 0 };
+      const effectiveSourceId = tx.paidById || tx.sourceAccountId;
+      if (effectiveSourceId) {
+        const cur = map.get(effectiveSourceId) || { count: 0, outflows: 0, inflows: 0 };
         cur.count += 1;
         cur.outflows += Number(tx.amount) || 0;
-        map.set(tx.sourceAccountId, cur);
+        map.set(effectiveSourceId, cur);
       }
       if (Array.isArray(tx.splits)) {
         const creditedIds = new Set<string>();
         for (const sp of tx.splits) {
           if (sp.destinationAccountId && (sp.type === 'income' || sp.type === 'transfer')) {
             const cur = map.get(sp.destinationAccountId) || { count: 0, outflows: 0, inflows: 0 };
-            if (!creditedIds.has(sp.destinationAccountId) && sp.destinationAccountId !== tx.sourceAccountId) {
+            if (!creditedIds.has(sp.destinationAccountId) && sp.destinationAccountId !== effectiveSourceId) {
               cur.count += 1;
               creditedIds.add(sp.destinationAccountId);
             }
@@ -462,11 +489,11 @@ export default function MobileTransactionPage() {
   const recentAccountTransactions = useMemo(() => {
     if (!selectedAccountId) return [];
     const matching = transactions.filter(tx => {
-      if (tx.sourceAccountId === selectedAccountId) return true;
+      if (tx.sourceAccountId === selectedAccountId || tx.paidById === selectedAccountId) return true;
       return Array.isArray(tx.splits) && tx.splits.some(sp => sp.destinationAccountId === selectedAccountId);
     });
     return matching.slice(0, 25).map((tx: Transaction) => {
-      const isSource = tx.sourceAccountId === selectedAccountId;
+      const isSource = tx.sourceAccountId === selectedAccountId || tx.paidById === selectedAccountId;
       const incomingSplitTotal = (tx.splits || [])
         .filter(sp => sp.destinationAccountId === selectedAccountId && (sp.type === 'income' || sp.type === 'transfer'))
         .reduce((sum, sp) => sum + (Number(sp.amount) || 0), 0);
@@ -474,15 +501,17 @@ export default function MobileTransactionPage() {
       const displayAmount = isInflow ? incomingSplitTotal : Number(tx.amount) || 0;
       const firstSplit = tx.splits?.[0];
       const subtitle =
-        (tx.splits?.length || 0) > 1
-          ? `${tx.splits.length} splits`
-          : firstSplit?.type === 'transfer'
-            ? 'Transfer'
-            : firstSplit?.type === 'income'
-              ? 'Income'
-              : firstSplit?.budgetItemName ||
-                (firstSplit?.categoryId ? categoryLabelMap[firstSplit.categoryId] : null) ||
-                'Expense';
+        tx.paidById === selectedAccountId
+          ? `IOU · ${firstSplit?.budgetItemName || (firstSplit?.categoryId ? categoryLabelMap[firstSplit.categoryId] : 'Expense')}`
+          : (tx.splits?.length || 0) > 1
+            ? `${tx.splits.length} splits`
+            : firstSplit?.type === 'transfer'
+              ? 'Transfer'
+              : firstSplit?.type === 'income'
+                ? 'Income'
+                : firstSplit?.budgetItemName ||
+                  (firstSplit?.categoryId ? categoryLabelMap[firstSplit.categoryId] : null) ||
+                  'Expense';
       return {
         id: tx.id,
         description: tx.description || subtitle,
@@ -494,6 +523,39 @@ export default function MobileTransactionPage() {
       };
     });
   }, [transactions, selectedAccountId, categoryLabelMap]);
+
+  // Quick 50/50 split with Splitwise helper
+  const handleSplitHalfWithSplitwise = () => {
+    if (!splitwiseAccount) return;
+    const parsedTotal = parseFloat(amount);
+    let myHalf = '';
+    let partnerHalf = '';
+    if (!isNaN(parsedTotal) && parsedTotal > 0) {
+      const half = Math.round((parsedTotal / 2) * 100) / 100;
+      myHalf = half.toFixed(2);
+      partnerHalf = (Math.round((parsedTotal - half) * 100) / 100).toFixed(2);
+    }
+    setIsIOUPayment(false);
+    setIsSplitTransaction(true);
+    setSplits([
+      {
+        id: generateUUID(),
+        type: 'expense',
+        amount: myHalf,
+        categoryId: categoryId || (leafCategories[0]?.id || ''),
+        budgetItemName: budgetItemName || '',
+        destinationAccountId: '',
+      },
+      {
+        id: generateUUID(),
+        type: 'transfer',
+        amount: partnerHalf,
+        categoryId: '',
+        budgetItemName: '',
+        destinationAccountId: splitwiseAccount.id,
+      },
+    ]);
+  };
 
   // Toggle split mode
   const toggleSplitTransaction = (enable: boolean) => {
@@ -1046,10 +1108,16 @@ export default function MobileTransactionPage() {
                         <div className="relative z-10 flex items-end justify-between gap-2 pt-3">
                           <div>
                             <span className="text-[10px] uppercase tracking-wider text-white/55 font-semibold block">
-                              Current Balance
+                              {acc.type === 'IOU'
+                                ? balance > 0.005
+                                  ? 'Owed to You'
+                                  : balance < -0.005
+                                    ? 'You Owe'
+                                    : 'Settled Up'
+                                : 'Current Balance'}
                             </span>
                             <p className="text-3xl font-black tracking-tight tabular-nums leading-tight mt-0.5">
-                              {formatCurrency(balance)}
+                              {formatCurrency(acc.type === 'IOU' ? Math.abs(balance) : balance)}
                             </p>
                           </div>
                           <div className="flex flex-col items-end gap-1 shrink-0">
@@ -1249,11 +1317,13 @@ export default function MobileTransactionPage() {
                       <SelectValue placeholder="Select account" />
                     </SelectTrigger>
                     <SelectContent>
-                      {filteredAccounts.map((acc) => (
-                        <SelectItem key={acc.id} value={acc.id}>
-                          {acc.name} ({formatCurrency(acc.balance || 0)})
-                        </SelectItem>
-                      ))}
+                      {filteredAccounts
+                        .filter(acc => acc.type !== 'IOU')
+                        .map((acc) => (
+                          <SelectItem key={acc.id} value={acc.id}>
+                            {acc.name} ({formatCurrency(acc.balance || 0)})
+                          </SelectItem>
+                        ))}
                       {accounts
                         .filter(a => !filteredAccounts.some(fa => fa.id === a.id) && a.type !== 'IOU')
                         .map((acc) => (
@@ -1398,20 +1468,34 @@ export default function MobileTransactionPage() {
                   </div>
                 )}
 
-                {/* Split Transaction Switch */}
-                <div className="flex items-center justify-between rounded-2xl border border-border/70 p-3 bg-secondary/30">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <Split className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-                      <span className="text-xs font-semibold">Split Transaction</span>
+                {/* Split Transaction Switch + 1-Tap 50/50 with Splitwise */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between rounded-2xl border border-border/70 p-3 bg-secondary/30">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <Split className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                        <span className="text-xs font-semibold">Split Transaction</span>
+                      </div>
+                      <p className="text-[11px] text-muted-foreground">Divide across categories or accounts</p>
                     </div>
-                    <p className="text-[11px] text-muted-foreground">Divide across categories or accounts</p>
+                    <Switch
+                      checked={isSplitTransaction}
+                      onCheckedChange={toggleSplitTransaction}
+                      aria-label="Split transaction"
+                    />
                   </div>
-                  <Switch
-                    checked={isSplitTransaction}
-                    onCheckedChange={toggleSplitTransaction}
-                    aria-label="Split transaction"
-                  />
+                  {!isIOUPayment && splitwiseAccount && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={handleSplitHalfWithSplitwise}
+                      className="w-full h-10 rounded-2xl text-xs font-semibold border-dashed border-teal-500/40 text-teal-700 dark:text-teal-300 hover:bg-teal-500/10 gap-1.5"
+                    >
+                      <Handshake className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Split 50/50 with {splitwiseAccount.name}</span>
+                    </Button>
+                  )}
                 </div>
 
                 {isSplitTransaction ? (

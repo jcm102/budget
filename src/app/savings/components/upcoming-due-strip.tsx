@@ -47,15 +47,19 @@ export function UpcomingDueStrip({
       displayName: string;
       dueDate: string;
       days: number;
+      monthsRemainingToSave: number;
       savedCad: number;
       goalCad: number;
       shortCad: number;
       pct: number;
+      isOnTrackFuture: boolean;
     }[] = [];
 
     for (const item of items) {
       if (item.status === 'inactive') continue;
       const rate = getExchangeRateForItem(item, exchangeRate);
+      const todayMonthStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
+      const fundedThisMonth = item.lastFundedMonth === todayMonthStr;
 
       if (Array.isArray(item.milestones) && item.milestones.length > 0) {
         const uncompleted = [...item.milestones]
@@ -64,13 +68,28 @@ export function UpcomingDueStrip({
 
         let priorAmount = 0;
         for (const ms of uncompleted) {
-          const days = differenceInCalendarDays(parseLocalDate(ms.dueDate), today);
+          const dueObj = parseLocalDate(ms.dueDate);
+          const days = differenceInCalendarDays(dueObj, today);
           if (days <= 60) {
             const effectiveSavedNative = Math.max(0, (item.amount || 0) - priorAmount);
             const savedCad = Math.min(ms.amount, effectiveSavedNative) * rate;
             const goalCad = ms.amount * rate;
             const shortCad = Math.max(0, goalCad - savedCad);
             const pct = goalCad > 0 ? Math.min(100, (savedCad / goalCad) * 100) : 0;
+            const rawMonths =
+              (dueObj.getFullYear() - today.getFullYear()) * 12 +
+              (dueObj.getMonth() - today.getMonth());
+            const monthsRemainingToSave = Math.max(0, rawMonths - (fundedThisMonth ? 1 : 0));
+            const health = getFundingHealth({
+              amount: effectiveSavedNative,
+              totalCost: ms.amount,
+              dueDate: ms.dueDate,
+              recurrence: item.recurrence,
+              activatedAt: item.activatedAt,
+              status: item.status,
+            });
+            const isOnTrackFuture =
+              shortCad > 0.01 && monthsRemainingToSave > 0 && health.status === 'on-track';
 
             entries.push({
               key: `${item.id}:${ms.id}`,
@@ -78,10 +97,12 @@ export function UpcomingDueStrip({
               displayName: ms.label ? `${item.name} — ${ms.label}` : item.name,
               dueDate: ms.dueDate,
               days,
+              monthsRemainingToSave,
               savedCad,
               goalCad,
               shortCad,
               pct,
+              isOnTrackFuture,
             });
           }
           priorAmount += ms.amount;
@@ -90,10 +111,17 @@ export function UpcomingDueStrip({
         const health = getFundingHealth(item);
         const days = health.daysUntilDue;
         if (days !== null && days <= 60) {
+          const dueObj = parseLocalDate(item.dueDate);
           const savedCad = (item.amount || 0) * rate;
           const goalCad = (item.totalCost || 0) * rate;
           const shortCad = Math.max(0, goalCad - savedCad);
           const pct = goalCad > 0 ? Math.min(100, (savedCad / goalCad) * 100) : 0;
+          const rawMonths =
+            (dueObj.getFullYear() - today.getFullYear()) * 12 +
+            (dueObj.getMonth() - today.getMonth());
+          const monthsRemainingToSave = Math.max(0, rawMonths - (fundedThisMonth ? 1 : 0));
+          const isOnTrackFuture =
+            shortCad > 0.01 && monthsRemainingToSave > 0 && health.status === 'on-track';
 
           entries.push({
             key: item.id,
@@ -101,10 +129,12 @@ export function UpcomingDueStrip({
             displayName: item.name,
             dueDate: item.dueDate,
             days,
+            monthsRemainingToSave,
             savedCad,
             goalCad,
             shortCad,
             pct,
+            isOnTrackFuture,
           });
         }
       }
@@ -113,8 +143,8 @@ export function UpcomingDueStrip({
     return entries.sort((a, b) => a.days - b.days);
   }, [items, exchangeRate]);
 
-  const totalShortfallCad = useMemo(
-    () => upcoming.reduce((sum, entry) => sum + entry.shortCad, 0),
+  const urgentShortfallCad = useMemo(
+    () => upcoming.filter(e => !e.isOnTrackFuture).reduce((sum, entry) => sum + entry.shortCad, 0),
     [upcoming]
   );
 
@@ -138,22 +168,22 @@ export function UpcomingDueStrip({
               Check whether your upcoming sinking fund expenses are fully funded before they hit.
             </CardDescription>
           </div>
-          {totalShortfallCad > 0.5 ? (
+          {urgentShortfallCad > 0.5 ? (
             <Badge variant="outline" className="self-start sm:self-auto border-amber-500/70 text-amber-700 dark:text-amber-400">
               <AlertTriangle className="h-3.5 w-3.5 mr-1" />
-              Short by {formatCad(totalShortfallCad)} total
+              Short by {formatCad(urgentShortfallCad)} total
             </Badge>
           ) : (
             <Badge variant="secondary" className="self-start sm:self-auto text-emerald-700 dark:text-emerald-400">
               <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
-              All upcoming funds ready
+              All upcoming funds on track
             </Badge>
           )}
         </div>
       </CardHeader>
       <CardContent>
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-          {upcoming.map(({ key, item, displayName, dueDate, days, savedCad, goalCad, shortCad, pct }) => {
+          {upcoming.map(({ key, item, displayName, dueDate, days, monthsRemainingToSave, savedCad, goalCad, shortCad, pct, isOnTrackFuture }) => {
             const isFunded = shortCad <= 0.01;
             const isOverdue = days < 0;
             const linkedSubs = subscriptionsByFundId[item.id] || [];
@@ -170,8 +200,9 @@ export function UpcomingDueStrip({
                 className={cn(
                   'rounded-lg border p-3.5 flex flex-col justify-between gap-2.5 bg-card',
                   isFunded && 'border-emerald-500/40 bg-emerald-50/30 dark:bg-emerald-950/15',
-                  !isFunded && isOverdue && 'border-destructive/50 bg-destructive/5',
-                  !isFunded && !isOverdue && 'border-amber-500/50 bg-amber-50/30 dark:bg-amber-950/15'
+                  isOnTrackFuture && 'border-emerald-500/30 bg-card',
+                  !isFunded && !isOnTrackFuture && isOverdue && 'border-destructive/50 bg-destructive/5',
+                  !isFunded && !isOnTrackFuture && !isOverdue && 'border-amber-500/50 bg-amber-50/30 dark:bg-amber-950/15'
                 )}
               >
                 <div className="space-y-2">
@@ -194,6 +225,10 @@ export function UpcomingDueStrip({
                           <Badge variant="secondary" className="text-[10px] px-1.5 py-0 text-emerald-700 dark:text-emerald-400">
                             <CheckCircle2 className="h-2.5 w-2.5 mr-0.5" />
                             Fully Funded
+                          </Badge>
+                        ) : isOnTrackFuture ? (
+                          <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-emerald-500/50 text-emerald-700 dark:text-emerald-400">
+                            On Track · {formatCad(shortCad)} left ({monthsRemainingToSave} {monthsRemainingToSave === 1 ? 'mo' : 'mos'})
                           </Badge>
                         ) : (
                           <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-amber-500/70 text-amber-700 dark:text-amber-400">

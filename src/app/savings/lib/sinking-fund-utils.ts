@@ -176,9 +176,10 @@ export function getFundingHealth(
     let totalCycleMonths = getRecurrenceCycleMonths(item.recurrence);
     if (item.activatedAt) {
       const start = parseLocalDate(item.activatedAt);
+      const startMonthOffset = start.getDate() > 1 ? 1 : 0;
       const span =
         (dueDate.getFullYear() - start.getFullYear()) * 12 +
-        (dueDate.getMonth() - start.getMonth());
+        (dueDate.getMonth() - (start.getMonth() + startMonthOffset));
       if (span > 0) {
         totalCycleMonths = span;
       }

@@ -496,11 +496,22 @@ function FundsTable({
                   )}
                 </TableCell>
                 <TableCell className="text-right font-semibold text-primary whitespace-nowrap">
-                  <div>{item.monthlyAmount ? formatCurrency(item.monthlyAmount, item.currency) : '-'}</div>
-                  {(item as any).savingWindowLabel && (
-                    <div className="text-[11px] font-normal text-muted-foreground">
-                      {(item as any).savingWindowLabel}
+                  {(item as any).isFundedForMonth ? (
+                    <div>
+                      <div className="text-emerald-600 dark:text-emerald-400">{formatCurrency(0, item.currency)}</div>
+                      <div className="text-[11px] font-medium text-emerald-600/90 dark:text-emerald-400/90">
+                        {(item as any).savingWindowLabel}
+                      </div>
                     </div>
+                  ) : (
+                    <>
+                      <div>{item.monthlyAmount ? formatCurrency(item.monthlyAmount, item.currency) : '-'}</div>
+                      {(item as any).savingWindowLabel && (
+                        <div className="text-[11px] font-normal text-muted-foreground">
+                          {(item as any).savingWindowLabel}
+                        </div>
+                      )}
+                    </>
                   )}
                 </TableCell>
                 <TableCell className="whitespace-nowrap">
@@ -824,6 +835,7 @@ export function SinkingFundTable() {
           goal: activeCycle.goal,
           monthlyAmount: calculateMonthlyAmount(item, selectedMonthDate),
           savingWindowLabel: savingWindow?.label ?? null,
+          isFundedForMonth: Boolean(savingWindow?.isFundedForMonth),
         };
       }),
     [savingsItems, selectedMonthDate]

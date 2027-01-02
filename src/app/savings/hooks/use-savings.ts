@@ -124,8 +124,20 @@ export function parseLocalDate(dateStr: string): Date {
 export function getSavingWindowInfo(
   item: Omit<SavingsItem, 'monthlyAmount'>,
   referenceDate?: Date
-): { months: number; label: string } | null {
-  if (item.status === 'inactive' || item.isCustomGoal) return null;
+): { months: number; label: string; isFundedForMonth?: boolean } | null {
+  if (item.status === 'inactive') return null;
+
+  const refDate = referenceDate ?? new Date();
+  const refMonthStr = format(refDate, 'yyyy-MM');
+  if (item.lastFundedMonth && item.lastFundedMonth === refMonthStr) {
+    return {
+      months: 0,
+      label: `Funded for ${format(refDate, 'MMM')}`,
+      isFundedForMonth: true,
+    };
+  }
+
+  if (item.isCustomGoal) return null;
 
   const activeCycle = getActiveCycle(item, referenceDate);
   if (!activeCycle.dueDate) return null;
@@ -134,7 +146,6 @@ export function getSavingWindowInfo(
   const effectiveSaved = Math.max(0, (item.amount || 0) - (activeCycle.priorUncompletedAmount || 0));
   if (totalCost > 0 && effectiveSaved >= totalCost) return null;
 
-  const refDate = referenceDate ?? new Date();
   const dueDate = parseLocalDate(activeCycle.dueDate);
 
   let effectiveRefYear = refDate.getFullYear();
@@ -166,11 +177,19 @@ export function getSavingWindowInfo(
       ? `1 mo (${firstLabel})`
       : `${monthsUntilDue} mos (${firstLabel}–${lastLabel})`;
 
-  return { months: monthsUntilDue, label };
+  return { months: monthsUntilDue, label, isFundedForMonth: false };
 }
 
 export function calculateMonthlyAmount(item: Omit<SavingsItem, 'monthlyAmount'>, referenceDate?: Date): number {
   if (item.status === 'inactive') {
+    return 0;
+  }
+
+  const refDate = referenceDate ?? new Date();
+  const refMonthStr = format(refDate, 'yyyy-MM');
+
+  // Already funded for this month -> $0 more needed this month
+  if (item.lastFundedMonth && item.lastFundedMonth === refMonthStr) {
     return 0;
   }
 
@@ -188,8 +207,6 @@ export function calculateMonthlyAmount(item: Omit<SavingsItem, 'monthlyAmount'>,
   if (totalCost > 0 && effectiveSaved >= totalCost) {
     return 0;
   }
-
-  const refDate = referenceDate ?? new Date();
 
   if (activeCycle.dueDate) {
     const dueDate = parseLocalDate(activeCycle.dueDate);
