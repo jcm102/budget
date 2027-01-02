@@ -2,7 +2,8 @@
 
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
-import { RefreshCw, Printer, Banknote, Wallet, Clock, ArrowRightLeft, ChevronLeft, ChevronRight, SlidersHorizontal, CreditCard, PiggyBank, ShoppingBag, ExternalLink } from 'lucide-react';
+import { RefreshCw, Printer, Banknote, Wallet, Clock, ArrowRightLeft, ChevronLeft, ChevronRight, SlidersHorizontal, CreditCard, PiggyBank, ShoppingBag, ExternalLink, Handshake } from 'lucide-react';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useBudget } from '@/app/budget/hooks/use-budget';
 import { useState, useMemo, useEffect, useCallback } from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -51,7 +52,7 @@ export default function BudgetPage() {
   const [selectedMonthString, setSelectedMonthString] = useState(() => format(new Date(), 'yyyy-MM'));
   const [activeTab, setActiveTab] = useState('income');
   const { budgetItems, updateBudgetItem, deleteBudgetItem, toggleBudgetItemCompleted, isLoading, fetchBudgetItems } = useBudget(selectedMonthString);
-  const { accounts, isLoading: isLoadingAccounts } = useAccountDetails();
+  const { accounts, fetchAccounts, isLoading: isLoadingAccounts } = useAccountDetails();
   const { debts, isLoading: isLoadingDebts } = useDebt(selectedMonthString);
   const {
     budgetItems: monthlyBudgetItems,
@@ -204,9 +205,10 @@ export default function BudgetPage() {
   const handleRefreshAll = useCallback(() => {
     fetchBudgetItems();
     fetchTransactions();
+    fetchAccounts();
     loadDebtPlanBudget();
     loadSavingsItems();
-  }, [fetchBudgetItems, fetchTransactions, loadDebtPlanBudget, loadSavingsItems]);
+  }, [fetchBudgetItems, fetchTransactions, fetchAccounts, loadDebtPlanBudget, loadSavingsItems]);
 
   const currentMonthIncomeItems = budgetItems.filter(i => i.type === 'Income' && !i.isNextMonthView);
   const totalIncome = currentMonthIncomeItems.reduce((acc, i) => acc + i.amount, 0);
@@ -313,6 +315,48 @@ export default function BudgetPage() {
     () => enrichedAccounts.find(a => isWsSinkingFundsAccount(a.name)),
     [enrichedAccounts]
   );
+
+  const splitwiseAccount = useMemo(
+    () =>
+      enrichedAccounts.find(a => a.name.trim().toLowerCase() === 'splitwise') ||
+      enrichedAccounts.find(a => a.type === 'IOU') ||
+      null,
+    [enrichedAccounts]
+  );
+
+  const splitwiseRecentTxs = useMemo(() => {
+    if (!splitwiseAccount) return [];
+    return monthTransactions
+      .filter(
+        tx =>
+          tx.sourceAccountId === splitwiseAccount.id ||
+          tx.paidById === splitwiseAccount.id ||
+          tx.splits?.some(s => s.destinationAccountId === splitwiseAccount.id)
+      )
+      .slice(0, 5)
+      .map(tx => {
+        const isYouOwe = tx.paidById === splitwiseAccount.id || tx.sourceAccountId === splitwiseAccount.id;
+        const incoming = (tx.splits || [])
+          .filter(s => s.destinationAccountId === splitwiseAccount.id)
+          .reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
+        const amount = isYouOwe ? Number(tx.amount) || 0 : incoming;
+        const dateParts = (tx.date || '').split('T')[0].split('-');
+        const dateLabel =
+          dateParts.length === 3
+            ? format(
+                new Date(parseInt(dateParts[0], 10), parseInt(dateParts[1], 10) - 1, parseInt(dateParts[2], 10)),
+                'MMM d'
+              )
+            : tx.date;
+        return {
+          id: tx.id,
+          description: tx.description || 'Splitwise entry',
+          dateLabel,
+          amount,
+          isYouOwe,
+        };
+      });
+  }, [splitwiseAccount, monthTransactions]);
 
   const sinkingFundsTotalSaved = useMemo(() => {
     if (wsSinkingFundsAccount) {
@@ -596,20 +640,122 @@ export default function BudgetPage() {
             </div>
 
              <div className="mb-8">
-                 <div className="flex items-center justify-between mb-3">
+                 <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
                      <h3 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">Key Account Balances</h3>
-                     <Button
-                         type="button"
-                         variant="ghost"
-                         size="sm"
-                         className="h-7 px-2.5 text-xs text-muted-foreground hover:text-foreground no-print"
-                         onClick={() => setIsCustomizeOpen(true)}
-                     >
-                         <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" />
-                         Customize
-                     </Button>
+                     <div className="flex items-center gap-1.5 no-print">
+                         {splitwiseAccount && (() => {
+                             const swBal = getBalance(splitwiseAccount);
+                             const isOwedToYou = swBal > 0.005;
+                             const isYouOwe = swBal < -0.005;
+                             return (
+                                 <Popover>
+                                     <PopoverTrigger asChild>
+                                         <Button
+                                             type="button"
+                                             variant="outline"
+                                             size="sm"
+                                             className={cn(
+                                                 'h-7 px-2.5 text-xs gap-1.5 font-medium',
+                                                 isOwedToYou && 'border-emerald-500/40 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10',
+                                                 isYouOwe && 'border-amber-500/40 text-amber-700 dark:text-amber-400 hover:bg-amber-500/10'
+                                             )}
+                                             title="View Splitwise balance and recent activity"
+                                         >
+                                             <Handshake className="h-3.5 w-3.5" />
+                                             <span>Splitwise:</span>
+                                             <span className="font-semibold tabular-nums">
+                                                 {isYouOwe ? '-' : isOwedToYou ? '+' : ''}
+                                                 {formatCurrency(Math.abs(swBal))}
+                                             </span>
+                                         </Button>
+                                     </PopoverTrigger>
+                                     <PopoverContent align="end" className="w-80 p-4 space-y-3">
+                                         <div className="flex items-start justify-between gap-2">
+                                             <div>
+                                                 <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                                                     <Handshake className="h-3.5 w-3.5" />
+                                                     {splitwiseAccount.name}
+                                                 </div>
+                                                 <p
+                                                     className={cn(
+                                                         'text-2xl font-bold tabular-nums mt-1',
+                                                         isOwedToYou
+                                                             ? 'text-emerald-600 dark:text-emerald-400'
+                                                             : isYouOwe
+                                                                 ? 'text-amber-600 dark:text-amber-400'
+                                                                 : 'text-foreground'
+                                                     )}
+                                                 >
+                                                     {formatCurrency(Math.abs(swBal))}
+                                                 </p>
+                                                 <span className="text-xs text-muted-foreground">
+                                                     {isOwedToYou
+                                                         ? 'Owed to you'
+                                                         : isYouOwe
+                                                             ? 'You owe'
+                                                             : 'Settled up'}
+                                                 </span>
+                                             </div>
+                                             <Button asChild variant="outline" size="sm" className="h-7 text-xs">
+                                                 <Link href={`/accounts/${splitwiseAccount.id}?from=budget`}>
+                                                     Open
+                                                     <ExternalLink className="ml-1 h-3 w-3" />
+                                                 </Link>
+                                             </Button>
+                                         </div>
+
+                                         <div className="border-t pt-2.5">
+                                             <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+                                                 {selectedMonthLabel} Activity
+                                             </div>
+                                             {splitwiseRecentTxs.length > 0 ? (
+                                                 <ul className="space-y-1.5 text-xs">
+                                                     {splitwiseRecentTxs.map(tx => (
+                                                         <li key={tx.id} className="flex items-center justify-between gap-2">
+                                                             <div className="min-w-0">
+                                                                 <span className="font-medium truncate block">{tx.description}</span>
+                                                                 <span className="text-[11px] text-muted-foreground">{tx.dateLabel}</span>
+                                                             </div>
+                                                             <span
+                                                                 className={cn(
+                                                                     'font-semibold tabular-nums shrink-0',
+                                                                     tx.isYouOwe
+                                                                         ? 'text-amber-600 dark:text-amber-400'
+                                                                         : 'text-emerald-600 dark:text-emerald-400'
+                                                                 )}
+                                                             >
+                                                                 {tx.isYouOwe ? '-' : '+'}
+                                                                 {formatCurrency(tx.amount)}
+                                                             </span>
+                                                         </li>
+                                                     ))}
+                                                 </ul>
+                                             ) : (
+                                                 <p className="text-xs text-muted-foreground">
+                                                     No Splitwise entries in {selectedMonthLabel}.
+                                                 </p>
+                                             )}
+                                         </div>
+                                     </PopoverContent>
+                                 </Popover>
+                             );
+                         })()}
+                         <Button
+                             type="button"
+                             variant="ghost"
+                             size="sm"
+                             className="h-7 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                             onClick={() => setIsCustomizeOpen(true)}
+                         >
+                             <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" />
+                             Customize
+                         </Button>
+                     </div>
                  </div>
-                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                 <div className={cn(
+                     'grid grid-cols-1 gap-4',
+                     displayedKeyAccounts.length === 4 ? 'md:grid-cols-2 lg:grid-cols-4' : 'md:grid-cols-3'
+                 )}>
                      {isLoadingAccounts || isLoadingDebts || isLoadingKeyAccounts ? (
                          <>
                              <Skeleton className="h-[92px] w-full" />
