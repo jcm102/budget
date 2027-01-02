@@ -54,5 +54,23 @@ export function useCommonAccounts() {
     }
   }, [commonAccountIds, toast]);
 
-  return { commonAccountIds, toggleCommonAccount, isLoading };
+  const saveCommonAccounts = useCallback(async (newIds: string[]) => {
+    const originalIds = [...commonAccountIds];
+    setCommonAccountIds(newIds); // Optimistic update
+
+    try {
+      await SettingsService.updateCommonAccountIds(newIds);
+    } catch (error) {
+      setCommonAccountIds(originalIds); // Revert on error
+      console.error('Failed to update common accounts:', error);
+      toast({
+        title: 'Error',
+        description: 'Could not save your preference.',
+        variant: 'destructive',
+      });
+      throw error;
+    }
+  }, [commonAccountIds, toast]);
+
+  return { commonAccountIds, toggleCommonAccount, saveCommonAccounts, isLoading };
 }

@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
-import { RefreshCw, Printer, Banknote, Wallet, Clock, ArrowRightLeft, ChevronLeft, ChevronRight, SlidersHorizontal, CreditCard, PiggyBank, ShoppingBag, ExternalLink, Handshake } from 'lucide-react';
+import { RefreshCw, Printer, Banknote, Wallet, Clock, ArrowRightLeft, ChevronLeft, ChevronRight, SlidersHorizontal, CreditCard, PiggyBank, ShoppingBag, ExternalLink, Handshake, Info, CheckCircle2 } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useBudget } from '@/app/budget/hooks/use-budget';
 import { useState, useMemo, useEffect, useCallback } from 'react';
@@ -47,6 +47,100 @@ const isWsSpendingAccount = (name?: string | null) => {
 const isWsSinkingFundsAccount = (name?: string | null) => {
   return (name || '').trim().toLowerCase() === 'wealthsimple sinking funds';
 };
+
+interface RemainingBreakdownItem {
+  id: string;
+  label: string;
+  sublabel?: string;
+  amount: number;
+}
+
+function RemainingItemsPopover({
+  title,
+  totalRemaining,
+  monthLabel,
+  items,
+}: {
+  title: string;
+  totalRemaining: number;
+  monthLabel: string;
+  items: RemainingBreakdownItem[];
+}) {
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+          aria-label={`View ${title.toLowerCase()}`}
+          title={`View ${title.toLowerCase()}`}
+          className="inline-flex items-center justify-center rounded-full p-0.5 text-muted-foreground/80 hover:text-primary hover:bg-primary/10 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+        >
+          <Info className="h-3.5 w-3.5" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        className="w-80 p-3.5 space-y-2.5 text-left"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <h5 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            {title}
+          </h5>
+          <span
+            className={cn(
+              'text-[11px] font-medium px-2 py-0.5 rounded-full',
+              items.length === 0
+                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                : 'bg-secondary text-secondary-foreground'
+            )}
+          >
+            {items.length === 0 ? 'All paid' : `${items.length} left`}
+          </span>
+        </div>
+
+        {items.length === 0 ? (
+          <div className="flex items-center gap-2 py-2 text-xs text-emerald-700 dark:text-emerald-400">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>All items paid for {monthLabel}.</span>
+          </div>
+        ) : (
+          <ul className="max-h-60 overflow-y-auto divide-y divide-border/50 -mx-1 px-1">
+            {items.map(item => (
+              <li key={item.id} className="py-1.5 flex items-start justify-between gap-3 text-xs">
+                <div className="min-w-0">
+                  <span className="font-medium text-foreground block truncate">{item.label}</span>
+                  {item.sublabel && (
+                    <span className="text-[11px] text-muted-foreground block truncate">
+                      {item.sublabel}
+                    </span>
+                  )}
+                </div>
+                <span className="font-semibold tabular-nums shrink-0 text-foreground">
+                  {formatCurrency(item.amount)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <div className="border-t pt-2 flex items-center justify-between text-xs">
+          <span className="font-medium text-muted-foreground">Total Remaining</span>
+          <span
+            className={cn(
+              'font-bold tabular-nums',
+              totalRemaining <= 0.005 ? 'text-emerald-600 dark:text-emerald-400' : 'text-primary'
+            )}
+          >
+            {formatCurrency(totalRemaining)}
+          </span>
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
 
 export default function BudgetPage() {
   const [selectedMonthString, setSelectedMonthString] = useState(() => format(new Date(), 'yyyy-MM'));
@@ -437,6 +531,100 @@ export default function BudgetPage() {
     ))
   );
 
+  const remainingDebtBreakdown = useMemo<RemainingBreakdownItem[]>(
+    () =>
+      currentMonthDebtItems
+        .filter(i => !i.completed)
+        .map(i => {
+          const pm = (i as any).paymentMethod as string | undefined;
+          const dateParts = (i.date || '').split('T')[0].split('-');
+          const dueLabel =
+            dateParts.length === 3
+              ? format(
+                  new Date(parseInt(dateParts[0], 10), parseInt(dateParts[1], 10) - 1, parseInt(dateParts[2], 10)),
+                  'MMM d'
+                )
+              : undefined;
+          const subParts = [dueLabel ? `Due ${dueLabel}` : null, pm && pm !== 'none' ? pm : null].filter(Boolean);
+          return {
+            id: i.id,
+            label: i.description,
+            sublabel: subParts.length > 0 ? subParts.join(' • ') : undefined,
+            amount: i.amount,
+          };
+        }),
+    [currentMonthDebtItems]
+  );
+
+  const remainingPaChequingBreakdown = useMemo<RemainingBreakdownItem[]>(
+    () =>
+      chequingPapRows
+        .filter(r => r.remaining > 0.005)
+        .map(r => {
+          const subParts = [
+            r.isSubItem && r.categoryName ? r.categoryName : r.parentName,
+            r.actualSpent > 0.005
+              ? `Paid ${formatCurrency(r.actualSpent)} of ${formatCurrency(r.budgeted)}`
+              : null,
+          ].filter(Boolean);
+          return {
+            id: r.id,
+            label: r.name,
+            sublabel: subParts.length > 0 ? subParts.join(' • ') : undefined,
+            amount: r.remaining,
+          };
+        }),
+    [chequingPapRows]
+  );
+
+  const remainingPaCcBreakdown = useMemo<RemainingBreakdownItem[]>(
+    () =>
+      ccPapRows
+        .filter(r => r.remaining > 0.005)
+        .map(r => {
+          const subParts = [
+            r.isSubItem && r.categoryName ? r.categoryName : r.parentName,
+            r.actualSpent > 0.005
+              ? `Paid ${formatCurrency(r.actualSpent)} of ${formatCurrency(r.budgeted)}`
+              : null,
+          ].filter(Boolean);
+          return {
+            id: r.id,
+            label: r.name,
+            sublabel: subParts.length > 0 ? subParts.join(' • ') : undefined,
+            amount: r.remaining,
+          };
+        }),
+    [ccPapRows]
+  );
+
+  const remainingTransfersBreakdown = useMemo<RemainingBreakdownItem[]>(
+    () =>
+      currentMonthTransfers
+        .filter(i => !i.completed)
+        .map(i => {
+          const dateParts = (i.date || '').split('T')[0].split('-');
+          const dueLabel =
+            dateParts.length === 3
+              ? format(
+                  new Date(parseInt(dateParts[0], 10), parseInt(dateParts[1], 10) - 1, parseInt(dateParts[2], 10)),
+                  'MMM d'
+                )
+              : undefined;
+          const subParts = [
+            i.transferTo ? `→ ${i.transferTo}` : null,
+            dueLabel ? dueLabel : null,
+          ].filter(Boolean);
+          return {
+            id: i.id,
+            label: i.description,
+            sublabel: subParts.length > 0 ? subParts.join(' • ') : undefined,
+            amount: i.amount,
+          };
+        }),
+    [currentMonthTransfers]
+  );
+
   const selectedMonthLabel = format(parse(selectedMonthString + '-01', 'yyyy-MM-dd', new Date()), 'MMMM yyyy');
 
   return (
@@ -504,11 +692,18 @@ export default function BudgetPage() {
                                 </div>
                             </div>
                         </button>
-                        <button
-                            type="button"
+                        <div
+                            role="button"
+                            tabIndex={0}
                             onClick={() => setActiveTab('debt')}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    setActiveTab('debt');
+                                }
+                            }}
                             className={cn(
-                                'p-4 border rounded-lg bg-card text-left transition-colors hover:bg-accent/50',
+                                'p-4 border rounded-lg bg-card text-left transition-colors hover:bg-accent/50 cursor-pointer',
                                 activeTab === 'debt' && 'border-primary/60 ring-1 ring-primary/20'
                             )}
                         >
@@ -523,7 +718,15 @@ export default function BudgetPage() {
                                     <span className="text-base font-semibold leading-tight block tabular-nums">{formatCurrency(totalDebtPayments)}</span>
                                 </div>
                                 <div>
-                                    <span className="text-[11px] text-muted-foreground block">Remaining</span>
+                                    <span className="text-[11px] text-muted-foreground inline-flex items-center gap-1">
+                                        Remaining
+                                        <RemainingItemsPopover
+                                            title="Remaining Debt Payments"
+                                            totalRemaining={remainingDebtPayments}
+                                            monthLabel={selectedMonthLabel}
+                                            items={remainingDebtBreakdown}
+                                        />
+                                    </span>
                                     <span className={cn(
                                         'text-base font-semibold leading-tight block tabular-nums',
                                         remainingDebtPayments <= 0.005
@@ -534,12 +737,19 @@ export default function BudgetPage() {
                                     </span>
                                 </div>
                             </div>
-                        </button>
-                        <button
-                            type="button"
+                        </div>
+                        <div
+                            role="button"
+                            tabIndex={0}
                             onClick={() => setActiveTab('pa')}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    setActiveTab('pa');
+                                }
+                            }}
                             className={cn(
-                                'p-4 border rounded-lg bg-card text-left transition-colors hover:bg-accent/50',
+                                'p-4 border rounded-lg bg-card text-left transition-colors hover:bg-accent/50 cursor-pointer',
                                 activeTab === 'pa' && 'border-primary/60 ring-1 ring-primary/20'
                             )}
                         >
@@ -550,8 +760,23 @@ export default function BudgetPage() {
                                     <span className="text-lg font-semibold leading-tight block">{formatCurrency(totalPaChequing)}</span>
                                 </div>
                                 <div>
-                                    <span className="text-[11px] text-muted-foreground block">Remaining</span>
-                                    <span className="text-lg font-semibold leading-tight block text-primary">{formatCurrency(remainingPAPayments)}</span>
+                                    <span className="text-[11px] text-muted-foreground inline-flex items-center gap-1">
+                                        Remaining
+                                        <RemainingItemsPopover
+                                            title="Remaining PA (Chequing)"
+                                            totalRemaining={remainingPAPayments}
+                                            monthLabel={selectedMonthLabel}
+                                            items={remainingPaChequingBreakdown}
+                                        />
+                                    </span>
+                                    <span className={cn(
+                                        'text-lg font-semibold leading-tight block',
+                                        remainingPAPayments <= 0.005
+                                            ? 'text-emerald-600 dark:text-emerald-400'
+                                            : 'text-primary'
+                                    )}>
+                                        {formatCurrency(remainingPAPayments)}
+                                    </span>
                                 </div>
                             </div>
                             {paChequingPreviewText && (
@@ -562,12 +787,19 @@ export default function BudgetPage() {
                                     {chequingPapRows.length} from Monthly Budget: {paChequingPreviewText}
                                 </span>
                             )}
-                        </button>
-                        <button
-                            type="button"
+                        </div>
+                        <div
+                            role="button"
+                            tabIndex={0}
                             onClick={() => setActiveTab('pa-cc')}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    setActiveTab('pa-cc');
+                                }
+                            }}
                             className={cn(
-                                'p-4 border rounded-lg bg-card text-left transition-colors hover:bg-accent/50',
+                                'p-4 border rounded-lg bg-card text-left transition-colors hover:bg-accent/50 cursor-pointer',
                                 activeTab === 'pa-cc' && 'border-primary/60 ring-1 ring-primary/20'
                             )}
                         >
@@ -578,8 +810,23 @@ export default function BudgetPage() {
                                     <span className="text-lg font-semibold leading-tight block">{formatCurrency(totalPaCcPayments)}</span>
                                 </div>
                                 <div>
-                                    <span className="text-[11px] text-muted-foreground block">Remaining</span>
-                                    <span className="text-lg font-semibold leading-tight block text-primary">{formatCurrency(remainingPaCcPayments)}</span>
+                                    <span className="text-[11px] text-muted-foreground inline-flex items-center gap-1">
+                                        Remaining
+                                        <RemainingItemsPopover
+                                            title="Remaining PA (CC)"
+                                            totalRemaining={remainingPaCcPayments}
+                                            monthLabel={selectedMonthLabel}
+                                            items={remainingPaCcBreakdown}
+                                        />
+                                    </span>
+                                    <span className={cn(
+                                        'text-lg font-semibold leading-tight block',
+                                        remainingPaCcPayments <= 0.005
+                                            ? 'text-emerald-600 dark:text-emerald-400'
+                                            : 'text-primary'
+                                    )}>
+                                        {formatCurrency(remainingPaCcPayments)}
+                                    </span>
                                 </div>
                             </div>
                             {paCcPreviewText && (
@@ -590,12 +837,19 @@ export default function BudgetPage() {
                                     {ccPapRows.length} from Monthly Budget: {paCcPreviewText}
                                 </span>
                             )}
-                        </button>
-                        <button
-                            type="button"
+                        </div>
+                        <div
+                            role="button"
+                            tabIndex={0}
                             onClick={() => setActiveTab('transfers')}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    setActiveTab('transfers');
+                                }
+                            }}
                             className={cn(
-                                'p-4 border rounded-lg bg-card text-left transition-colors hover:bg-accent/50',
+                                'p-4 border rounded-lg bg-card text-left transition-colors hover:bg-accent/50 cursor-pointer',
                                 activeTab === 'transfers' && 'border-primary/60 ring-1 ring-primary/20'
                             )}
                         >
@@ -606,8 +860,23 @@ export default function BudgetPage() {
                                     <span className="text-lg font-semibold leading-tight block">{formatCurrency(totalTransfers)}</span>
                                 </div>
                                 <div>
-                                    <span className="text-[11px] text-muted-foreground block">Remaining</span>
-                                    <span className="text-lg font-semibold leading-tight block text-primary">{formatCurrency(remainingTransfers)}</span>
+                                    <span className="text-[11px] text-muted-foreground inline-flex items-center gap-1">
+                                        Remaining
+                                        <RemainingItemsPopover
+                                            title="Remaining Transfers"
+                                            totalRemaining={remainingTransfers}
+                                            monthLabel={selectedMonthLabel}
+                                            items={remainingTransfersBreakdown}
+                                        />
+                                    </span>
+                                    <span className={cn(
+                                        'text-lg font-semibold leading-tight block',
+                                        remainingTransfers <= 0.005
+                                            ? 'text-emerald-600 dark:text-emerald-400'
+                                            : 'text-primary'
+                                    )}>
+                                        {formatCurrency(remainingTransfers)}
+                                    </span>
                                 </div>
                             </div>
                             {sinkingFundsTransferAmount > 0 && (
@@ -615,7 +884,7 @@ export default function BudgetPage() {
                                     Includes {formatCurrency(sinkingFundsTransferAmount)} Sinking Funds
                                 </span>
                             )}
-                        </button>
+                        </div>
                         <Link
                             href="/savings"
                             className="p-4 border rounded-lg bg-card text-left transition-colors hover:bg-accent/50 block"

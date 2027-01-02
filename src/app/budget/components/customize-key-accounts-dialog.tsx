@@ -21,6 +21,9 @@ interface CustomizeKeyAccountsDialogProps {
   selectedIds: string[];
   defaultIds: string[];
   onSave: (nextIds: string[]) => Promise<void>;
+  title?: string;
+  description?: string;
+  saveLabel?: string;
 }
 
 export function CustomizeKeyAccountsDialog({
@@ -30,6 +33,9 @@ export function CustomizeKeyAccountsDialog({
   selectedIds,
   defaultIds,
   onSave,
+  title = 'Customize Key Account Balances',
+  description = 'Choose which accounts appear on your Budget Overview page and arrange their display order.',
+  saveLabel = 'Save Cards',
 }: CustomizeKeyAccountsDialogProps) {
   const [draftIds, setDraftIds] = useState<string[]>([]);
   const [isSaving, setIsSaving] = useState(false);
@@ -100,10 +106,10 @@ export function CustomizeKeyAccountsDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <SlidersHorizontal className="h-5 w-5 text-primary" />
-            Customize Key Account Balances
+            {title}
           </DialogTitle>
           <DialogDescription>
-            Choose which accounts appear on your Budget Overview page and arrange their display order.
+            {description}
           </DialogDescription>
         </DialogHeader>
 
@@ -230,7 +236,7 @@ export function CustomizeKeyAccountsDialog({
             Cancel
           </Button>
           <Button type="button" disabled={isSaving} onClick={handleSave}>
-            {isSaving ? 'Saving...' : 'Save Cards'}
+            {isSaving ? 'Saving...' : saveLabel}
           </Button>
         </DialogFooter>
       </DialogContent>
