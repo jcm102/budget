@@ -289,6 +289,8 @@ export function AccountClientPage({
                                         ? `Multiple (${expenseSplits.length})`
                                         : expenseSplits.length === 1
                                         ? categoryMap[expenseSplits[0].categoryId || ''] || 'Uncategorized'
+                                        : transferSplits.length === 1 && transferSplits[0].categoryId
+                                        ? categoryMap[transferSplits[0].categoryId] || 'Transfer'
                                         : 'Transfer'}
                                 </TableCell>
                                 <TableCell className={cn("text-right font-medium", isCredit ? "text-green-600" : "")}>{isCredit ? '+' : '-'} {formatCurrency(displayAmount)}</TableCell>

@@ -316,16 +316,33 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
             ? item.transferTo.slice('E-Transfer:'.length).trim()
             : undefined;
 
+          const isSfTransfer =
+            item.description === 'EFT to Sinking Funds' ||
+            item.id.startsWith('sinking-funds-transfer') ||
+            Boolean(item.originalId?.startsWith('sinking-funds-transfer'));
+
+          let destAccountId = '';
+          if (!isExternalEtransfer && item.transferTo) {
+            const q = query(collection(db, 'transferees'), where('name', '==', item.transferTo), limit(1));
+            const snap = await getDocs(q);
+            if (!snap.empty) destAccountId = snap.docs[0].id;
+          }
+
           let txSplits: any[] = [];
-          if (item.splits && item.splits.length > 0) {
-            txSplits = item.splits.map(s => ({
-              id: generateUUID(),
-              type: s.type,
-              amount: s.amount,
-              categoryId: s.categoryId || undefined,
-              budgetItemName: s.budgetItemName || undefined,
-              destinationAccountId: s.destinationAccountId || undefined
-            }));
+          if (item.splits && item.splits.length > 0 && !isSfTransfer) {
+            txSplits = item.splits.map(s => {
+              const resolvedDestId =
+                s.destinationAccountId || (!isExternalEtransfer && destAccountId ? destAccountId : undefined);
+              const resolvedType = resolvedDestId ? 'transfer' : s.type;
+              return {
+                id: generateUUID(),
+                type: resolvedType,
+                amount: s.amount,
+                categoryId: s.categoryId || undefined,
+                budgetItemName: s.budgetItemName || undefined,
+                destinationAccountId: resolvedDestId,
+              };
+            });
           } else if (isExternalEtransfer) {
             txSplits = [{
               id: generateUUID(),
@@ -335,12 +352,6 @@ export function useBudget(selectedMonth: string = format(new Date(), 'yyyy-MM'),
               budgetItemName: item.description,
             }];
           } else {
-            let destAccountId = '';
-            if (item.transferTo) {
-              const q = query(collection(db, 'transferees'), where('name', '==', item.transferTo), limit(1));
-              const snap = await getDocs(q);
-              if (!snap.empty) destAccountId = snap.docs[0].id;
-            }
             txSplits = [{
               id: generateUUID(),
               type: 'transfer',

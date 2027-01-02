@@ -163,7 +163,7 @@ export default function MonthlyBudgetPage() {
     return transactions.reduce((acc, tx) => {
         const expenseSplitsTotal = tx.splits
             .filter(split => {
-                const isExpense = split.type === 'expense';
+                const isExpense = split.type === 'expense' || (split.type === 'transfer' && Boolean(split.categoryId));
                 // Exclude if the category is linked to a Pre-Authorized Payment
                 const isPAPayment = split.categoryId ? paPaymentCategoryIds.has(split.categoryId) : false;
                 return isExpense && !isPAPayment;
