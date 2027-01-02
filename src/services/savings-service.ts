@@ -10,10 +10,14 @@ const TRANSACTIONS_COLLECTION = 'sinking-fund-transactions';
 const MAIN_TRANSACTIONS_COLLECTION = 'transactions';
 const SINKING_FUNDS_CATEGORY_ID = 'KbWSJVpQRZBOTmu8HxjI';
 
-async function getLibroChequingId(): Promise<string> {
-  const snap = await db.collection('transferees').where('name', '==', 'Libro Chequing').get();
-  if (!snap.empty) {
-    return snap.docs[0].id;
+async function getPrimaryClearingAccountId(): Promise<string> {
+  const wsSnap = await db.collection('transferees').where('name', '==', 'Wealthsimple PAP/Clearing Acct.').get();
+  if (!wsSnap.empty) {
+    return wsSnap.docs[0].id;
+  }
+  const fallbackSnap = await db.collection('transferees').where('name', '==', 'Libro Chequing').get();
+  if (!fallbackSnap.empty) {
+    return fallbackSnap.docs[0].id;
   }
   return '';
 }
@@ -408,7 +412,7 @@ export async function bulkFundSinkingFunds(month: string): Promise<void> {
   const batch = db.batch();
   const now = new Date().toISOString();
   const notes = `${AUTO_FUND_PREFIX} (${month})`;
-  const sourceAccountId = await getLibroChequingId();
+  const sourceAccountId = await getPrimaryClearingAccountId();
 
   for (const item of items) {
     const monthly = calculateMonthlyAmount(item, month);
@@ -537,7 +541,7 @@ export async function fundSinkingFund(fundId: string, amount: number, notes: str
   const logRef = db.collection(TRANSACTIONS_COLLECTION).doc();
   const budgetTxRef = db.collection(MAIN_TRANSACTIONS_COLLECTION).doc();
 
-  const sourceAccountId = await getLibroChequingId();
+  const sourceAccountId = await getPrimaryClearingAccountId();
   const currentRate = await SettingsService.getExchangeRate();
 
   await db.runTransaction(async (transaction) => {
@@ -579,7 +583,7 @@ export async function withdrawFromSinkingFund(fundId: string, amount: number, no
   const logRef = db.collection(TRANSACTIONS_COLLECTION).doc();
   const budgetTxRef = db.collection(MAIN_TRANSACTIONS_COLLECTION).doc();
   
-  const sourceAccountId = await getLibroChequingId();
+  const sourceAccountId = await getPrimaryClearingAccountId();
   const currentRate = await SettingsService.getExchangeRate();
 
   await db.runTransaction(async (transaction) => {

@@ -203,7 +203,7 @@ export function BudgetCategoryManager() {
   }, [categories]);
 
   const paymentMethodOptions = useMemo(() => {
-    const topNames = ['Libro Chequing', 'EQ Bank Mastercard', 'Wealthsimple Mastercard'];
+    const topNames = ['Wealthsimple Spending', 'Wealthsimple PAP/Clearing Acct.', 'Wealthsimple (CC PAP)'];
     const options = ['none', ...topNames];
     
     accounts.forEach(acc => {
