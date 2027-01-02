@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { RefreshCw, Printer, Banknote, Wallet, Clock, ArrowRightLeft, ChevronLeft, ChevronRight, SlidersHorizontal, CreditCard, PiggyBank, ShoppingBag, ExternalLink, Handshake, Info, CheckCircle2 } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useBudget } from '@/app/budget/hooks/use-budget';
-import { useState, useMemo, useEffect, useCallback } from 'react';
+import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { IncomeTable } from '@/app/budget/components/income-table';
 import { PaPaymentsTable, computeChequingPapRows } from '@/app/budget/components/pa-payments-table';
@@ -22,6 +22,8 @@ import { useAccountDetails } from '@/hooks/use-transferees';
 import { useDebt } from '@/app/debt/hooks/use-debt';
 import { useMonthlyBudget } from '@/app/monthly-budget/hooks/use-monthly-budget';
 import { useTransactions } from '@/app/monthly-budget/hooks/use-transactions';
+import { useSubscriptions } from '@/app/subscriptions/hooks/use-subscriptions';
+import { buildPulledDatesIndex } from '@/app/monthly-budget/components/budget-table';
 import { useToast } from '@/hooks/use-toast';
 import { useExchangeRate } from '@/hooks/use-exchange-rate';
 import { calculateMonthlyAmount, getExchangeRateForItem } from '@/app/savings/hooks/use-savings';
@@ -48,10 +50,29 @@ const isWsSinkingFundsAccount = (name?: string | null) => {
   return (name || '').trim().toLowerCase() === 'wealthsimple sinking funds';
 };
 
+const HOVER_OPEN_DELAY_MS = 1500;
+const HOVER_CLOSE_DELAY_MS = 180;
+
+const formatLocalDueDate = (dateStr?: string | null): { label: string; sortKey: string } | null => {
+  if (!dateStr) return null;
+  const clean = dateStr.split('T')[0];
+  const parts = clean.split('-');
+  if (parts.length !== 3) return null;
+  const year = parseInt(parts[0], 10);
+  const month = parseInt(parts[1], 10);
+  const day = parseInt(parts[2], 10);
+  if (Number.isNaN(year) || Number.isNaN(month) || Number.isNaN(day)) return null;
+  return {
+    label: format(new Date(year, month - 1, day), 'MMM d'),
+    sortKey: clean,
+  };
+};
+
 interface RemainingBreakdownItem {
   id: string;
   label: string;
   sublabel?: string;
+  dueDateSortKey?: string;
   amount: number;
 }
 
@@ -66,15 +87,86 @@ function RemainingItemsPopover({
   monthLabel: string;
   items: RemainingBreakdownItem[];
 }) {
+  const [open, setOpen] = useState(false);
+  const pinnedByClick = useRef(false);
+  const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearTimers = useCallback(() => {
+    if (openTimerRef.current) {
+      clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (closeTimerRef.current) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearTimers, [clearTimers]);
+
+  const handleTriggerMouseEnter = () => {
+    if (closeTimerRef.current) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    if (!open && !openTimerRef.current) {
+      openTimerRef.current = setTimeout(() => {
+        openTimerRef.current = null;
+        setOpen(true);
+      }, HOVER_OPEN_DELAY_MS);
+    }
+  };
+
+  const handleMouseLeave = () => {
+    if (openTimerRef.current) {
+      clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (!pinnedByClick.current && open) {
+      closeTimerRef.current = setTimeout(() => {
+        closeTimerRef.current = null;
+        setOpen(false);
+      }, HOVER_CLOSE_DELAY_MS);
+    }
+  };
+
+  const handleContentMouseEnter = () => {
+    if (closeTimerRef.current) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
   return (
-    <Popover>
+    <Popover
+      open={open}
+      onOpenChange={(nextOpen) => {
+        clearTimers();
+        if (!nextOpen) pinnedByClick.current = false;
+        setOpen(nextOpen);
+      }}
+    >
       <PopoverTrigger asChild>
         <button
           type="button"
-          onClick={(e) => e.stopPropagation()}
+          onMouseEnter={handleTriggerMouseEnter}
+          onMouseLeave={handleMouseLeave}
+          onClick={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            clearTimers();
+            if (open && !pinnedByClick.current) {
+              pinnedByClick.current = true;
+            } else {
+              const next = !open;
+              pinnedByClick.current = next;
+              setOpen(next);
+            }
+          }}
           onKeyDown={(e) => e.stopPropagation()}
           aria-label={`View ${title.toLowerCase()}`}
-          title={`View ${title.toLowerCase()}`}
+          title={`Hover or click to view ${title.toLowerCase()}`}
           className="inline-flex h-4 w-4 items-center justify-center rounded-full text-muted-foreground/80 hover:text-primary hover:bg-primary/10 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
         >
           <Info className="h-3.5 w-3.5" />
@@ -83,6 +175,8 @@ function RemainingItemsPopover({
       <PopoverContent
         align="end"
         className="w-80 p-3.5 space-y-2.5 text-left"
+        onMouseEnter={handleContentMouseEnter}
+        onMouseLeave={handleMouseLeave}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-2">
@@ -158,6 +252,7 @@ export default function BudgetPage() {
     fetchTransactions,
     isLoading: isLoadingTransactions,
   } = useTransactions(selectedMonthString);
+  const { subscriptions } = useSubscriptions();
   const { toast } = useToast();
 
   const [savedKeyAccountIds, setSavedKeyAccountIds] = useState<string[] | null>(null);
@@ -515,97 +610,143 @@ export default function BudgetPage() {
     ))
   );
 
+  const pulledDatesIndex = useMemo(
+    () => buildPulledDatesIndex(budgetItems, subscriptions, selectedMonthString),
+    [budgetItems, subscriptions, selectedMonthString]
+  );
+
+  const resolvePapDueDate = useCallback(
+    (row: {
+      paymentDate?: string | null;
+      categoryId: string;
+      name: string;
+      rawSubName?: string;
+      isSubItem: boolean;
+    }) => {
+      if (row.paymentDate) {
+        return formatLocalDueDate(row.paymentDate);
+      }
+      const candidates = [row.rawSubName, row.name]
+        .filter((s): s is string => Boolean(s))
+        .map(s => `${row.categoryId}::${s.trim().toLowerCase()}`);
+      for (const key of candidates) {
+        const hit = pulledDatesIndex.byCategoryAndName.get(key);
+        if (hit?.date) return formatLocalDueDate(hit.date);
+      }
+      if (!row.isSubItem || row.rawSubName === 'Default') {
+        const fallbacks = pulledDatesIndex.byCategoryFallback.get(row.categoryId);
+        if (fallbacks && fallbacks.length === 1) {
+          return formatLocalDueDate(fallbacks[0].date);
+        }
+      }
+      return null;
+    },
+    [pulledDatesIndex]
+  );
+
+  const sortByDueDate = (items: RemainingBreakdownItem[]) =>
+    [...items].sort((a, b) => {
+      if (a.dueDateSortKey && b.dueDateSortKey) {
+        return a.dueDateSortKey.localeCompare(b.dueDateSortKey);
+      }
+      if (a.dueDateSortKey) return -1;
+      if (b.dueDateSortKey) return 1;
+      return a.label.localeCompare(b.label);
+    });
+
   const remainingDebtBreakdown = useMemo<RemainingBreakdownItem[]>(
     () =>
-      currentMonthDebtItems
-        .filter(i => !i.completed)
-        .map(i => {
-          const pm = (i as any).paymentMethod as string | undefined;
-          const dateParts = (i.date || '').split('T')[0].split('-');
-          const dueLabel =
-            dateParts.length === 3
-              ? format(
-                  new Date(parseInt(dateParts[0], 10), parseInt(dateParts[1], 10) - 1, parseInt(dateParts[2], 10)),
-                  'MMM d'
-                )
-              : undefined;
-          const subParts = [dueLabel ? `Due ${dueLabel}` : null, pm && pm !== 'none' ? pm : null].filter(Boolean);
-          return {
-            id: i.id,
-            label: i.description,
-            sublabel: subParts.length > 0 ? subParts.join(' • ') : undefined,
-            amount: i.amount,
-          };
-        }),
+      sortByDueDate(
+        currentMonthDebtItems
+          .filter(i => !i.completed)
+          .map(i => {
+            const pm = (i as any).paymentMethod as string | undefined;
+            const due = formatLocalDueDate(i.date);
+            const subParts = [due ? `Due ${due.label}` : null, pm && pm !== 'none' ? pm : null].filter(Boolean);
+            return {
+              id: i.id,
+              label: i.description,
+              sublabel: subParts.length > 0 ? subParts.join(' • ') : undefined,
+              dueDateSortKey: due?.sortKey,
+              amount: i.amount,
+            };
+          })
+      ),
     [currentMonthDebtItems]
   );
 
   const remainingPaChequingBreakdown = useMemo<RemainingBreakdownItem[]>(
     () =>
-      chequingPapRows
-        .filter(r => r.remaining > 0.005)
-        .map(r => {
-          const subParts = [
-            r.isSubItem && r.categoryName ? r.categoryName : r.parentName,
-            r.actualSpent > 0.005
-              ? `Paid ${formatCurrency(r.actualSpent)} of ${formatCurrency(r.budgeted)}`
-              : null,
-          ].filter(Boolean);
-          return {
-            id: r.id,
-            label: r.name,
-            sublabel: subParts.length > 0 ? subParts.join(' • ') : undefined,
-            amount: r.remaining,
-          };
-        }),
-    [chequingPapRows]
+      sortByDueDate(
+        chequingPapRows
+          .filter(r => r.remaining > 0.005)
+          .map(r => {
+            const due = resolvePapDueDate(r);
+            const subParts = [
+              due ? `Due ${due.label}` : null,
+              r.isSubItem && r.categoryName ? r.categoryName : r.parentName,
+              r.actualSpent > 0.005
+                ? `Paid ${formatCurrency(r.actualSpent)} of ${formatCurrency(r.budgeted)}`
+                : null,
+            ].filter(Boolean);
+            return {
+              id: r.id,
+              label: r.name,
+              sublabel: subParts.length > 0 ? subParts.join(' • ') : undefined,
+              dueDateSortKey: due?.sortKey,
+              amount: r.remaining,
+            };
+          })
+      ),
+    [chequingPapRows, resolvePapDueDate]
   );
 
   const remainingPaCcBreakdown = useMemo<RemainingBreakdownItem[]>(
     () =>
-      ccPapRows
-        .filter(r => r.remaining > 0.005)
-        .map(r => {
-          const subParts = [
-            r.isSubItem && r.categoryName ? r.categoryName : r.parentName,
-            r.actualSpent > 0.005
-              ? `Paid ${formatCurrency(r.actualSpent)} of ${formatCurrency(r.budgeted)}`
-              : null,
-          ].filter(Boolean);
-          return {
-            id: r.id,
-            label: r.name,
-            sublabel: subParts.length > 0 ? subParts.join(' • ') : undefined,
-            amount: r.remaining,
-          };
-        }),
-    [ccPapRows]
+      sortByDueDate(
+        ccPapRows
+          .filter(r => r.remaining > 0.005)
+          .map(r => {
+            const due = resolvePapDueDate(r);
+            const subParts = [
+              due ? `Due ${due.label}` : null,
+              r.isSubItem && r.categoryName ? r.categoryName : r.parentName,
+              r.actualSpent > 0.005
+                ? `Paid ${formatCurrency(r.actualSpent)} of ${formatCurrency(r.budgeted)}`
+                : null,
+            ].filter(Boolean);
+            return {
+              id: r.id,
+              label: r.name,
+              sublabel: subParts.length > 0 ? subParts.join(' • ') : undefined,
+              dueDateSortKey: due?.sortKey,
+              amount: r.remaining,
+            };
+          })
+      ),
+    [ccPapRows, resolvePapDueDate]
   );
 
   const remainingTransfersBreakdown = useMemo<RemainingBreakdownItem[]>(
     () =>
-      currentMonthTransfers
-        .filter(i => !i.completed)
-        .map(i => {
-          const dateParts = (i.date || '').split('T')[0].split('-');
-          const dueLabel =
-            dateParts.length === 3
-              ? format(
-                  new Date(parseInt(dateParts[0], 10), parseInt(dateParts[1], 10) - 1, parseInt(dateParts[2], 10)),
-                  'MMM d'
-                )
-              : undefined;
-          const subParts = [
-            i.transferTo ? `→ ${i.transferTo}` : null,
-            dueLabel ? dueLabel : null,
-          ].filter(Boolean);
-          return {
-            id: i.id,
-            label: i.description,
-            sublabel: subParts.length > 0 ? subParts.join(' • ') : undefined,
-            amount: i.amount,
-          };
-        }),
+      sortByDueDate(
+        currentMonthTransfers
+          .filter(i => !i.completed)
+          .map(i => {
+            const due = formatLocalDueDate(i.date);
+            const subParts = [
+              due ? `Due ${due.label}` : null,
+              i.transferTo ? `→ ${i.transferTo}` : null,
+            ].filter(Boolean);
+            return {
+              id: i.id,
+              label: i.description,
+              sublabel: subParts.length > 0 ? subParts.join(' • ') : undefined,
+              dueDateSortKey: due?.sortKey,
+              amount: i.amount,
+            };
+          })
+      ),
     [currentMonthTransfers]
   );
 
