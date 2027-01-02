@@ -75,7 +75,7 @@ function RemainingItemsPopover({
           onKeyDown={(e) => e.stopPropagation()}
           aria-label={`View ${title.toLowerCase()}`}
           title={`View ${title.toLowerCase()}`}
-          className="inline-flex items-center justify-center rounded-full p-0.5 text-muted-foreground/80 hover:text-primary hover:bg-primary/10 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+          className="inline-flex h-4 w-4 items-center justify-center rounded-full text-muted-foreground/80 hover:text-primary hover:bg-primary/10 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
         >
           <Info className="h-3.5 w-3.5" />
         </button>
@@ -344,20 +344,12 @@ export default function BudgetPage() {
     [budgetCategories, monthlyBudgetItems, monthTransactions, currentMonthTransfers]
   );
 
-  const { totalPaChequing, remainingPAPayments, paChequingPreviewText } = useMemo(() => {
+  const { totalPaChequing, remainingPAPayments } = useMemo(() => {
     const planned = chequingPapRows.reduce((acc, row) => acc + row.budgeted, 0);
     const remaining = chequingPapRows.reduce((acc, row) => acc + row.remaining, 0);
-    const names = chequingPapRows.map(r => r.name);
-    const preview =
-      names.length === 0
-        ? null
-        : names.length <= 2
-          ? names.join(', ')
-          : `${names.slice(0, 2).join(', ')} +${names.length - 2} more`;
     return {
       totalPaChequing: planned,
       remainingPAPayments: remaining,
-      paChequingPreviewText: preview,
     };
   }, [chequingPapRows]);
 
@@ -366,20 +358,12 @@ export default function BudgetPage() {
     [budgetCategories, monthlyBudgetItems, monthTransactions]
   );
 
-  const { totalPaCcPayments, remainingPaCcPayments, paCcPreviewText } = useMemo(() => {
+  const { totalPaCcPayments, remainingPaCcPayments } = useMemo(() => {
     const planned = ccPapRows.reduce((acc, row) => acc + row.budgeted, 0);
     const remaining = ccPapRows.reduce((acc, row) => acc + row.remaining, 0);
-    const names = ccPapRows.map(r => r.name);
-    const preview =
-      names.length === 0
-        ? null
-        : names.length <= 2
-          ? names.join(', ')
-          : `${names.slice(0, 2).join(', ')} +${names.length - 2} more`;
     return {
       totalPaCcPayments: planned,
       remainingPaCcPayments: remaining,
-      paCcPreviewText: preview,
     };
   }, [ccPapRows]);
 
@@ -681,12 +665,12 @@ export default function BudgetPage() {
                             <h4 className="text-sm text-muted-foreground">Total Income</h4>
                             <div className="grid grid-cols-2 gap-2 mt-1.5">
                                 <div>
-                                    <span className="text-[11px] text-muted-foreground block">Projected</span>
-                                    <span className="text-lg font-semibold leading-tight block">{formatCurrency(totalIncome)}</span>
+                                    <span className="h-4 flex items-center text-[11px] leading-none text-muted-foreground">Projected</span>
+                                    <span className="mt-0.5 text-lg font-semibold leading-tight block tabular-nums">{formatCurrency(totalIncome)}</span>
                                 </div>
                                 <div>
-                                    <span className="text-[11px] text-muted-foreground block">Received</span>
-                                    <span className={cn('text-lg font-semibold leading-tight block', totalReceivedIncome > 0 && 'text-emerald-600 dark:text-emerald-400')}>
+                                    <span className="h-4 flex items-center text-[11px] leading-none text-muted-foreground">Received</span>
+                                    <span className={cn('mt-0.5 text-lg font-semibold leading-tight block tabular-nums', totalReceivedIncome > 0 && 'text-emerald-600 dark:text-emerald-400')}>
                                         {formatCurrency(totalReceivedIncome)}
                                     </span>
                                 </div>
@@ -710,15 +694,15 @@ export default function BudgetPage() {
                             <h4 className="text-sm text-muted-foreground">Total Debt Payments</h4>
                             <div className="grid grid-cols-3 gap-2 mt-1.5">
                                 <div>
-                                    <span className="text-[11px] text-muted-foreground block">Available</span>
-                                    <span className="text-base font-semibold leading-tight block tabular-nums">{formatCurrency(availableDebtBudget)}</span>
+                                    <span className="h-4 flex items-center text-[11px] leading-none text-muted-foreground">Available</span>
+                                    <span className="mt-0.5 text-base font-semibold leading-tight block tabular-nums">{formatCurrency(availableDebtBudget)}</span>
                                 </div>
                                 <div>
-                                    <span className="text-[11px] text-muted-foreground block">Planned</span>
-                                    <span className="text-base font-semibold leading-tight block tabular-nums">{formatCurrency(totalDebtPayments)}</span>
+                                    <span className="h-4 flex items-center text-[11px] leading-none text-muted-foreground">Planned</span>
+                                    <span className="mt-0.5 text-base font-semibold leading-tight block tabular-nums">{formatCurrency(totalDebtPayments)}</span>
                                 </div>
                                 <div>
-                                    <span className="text-[11px] text-muted-foreground inline-flex items-center gap-1">
+                                    <span className="h-4 flex items-center gap-1 text-[11px] leading-none text-muted-foreground">
                                         Remaining
                                         <RemainingItemsPopover
                                             title="Remaining Debt Payments"
@@ -728,7 +712,7 @@ export default function BudgetPage() {
                                         />
                                     </span>
                                     <span className={cn(
-                                        'text-base font-semibold leading-tight block tabular-nums',
+                                        'mt-0.5 text-base font-semibold leading-tight block tabular-nums',
                                         remainingDebtPayments <= 0.005
                                             ? 'text-emerald-600 dark:text-emerald-400'
                                             : 'text-primary'
@@ -756,11 +740,11 @@ export default function BudgetPage() {
                             <h4 className="text-sm text-muted-foreground">PA Payments (Chequing)</h4>
                             <div className="grid grid-cols-2 gap-2 mt-1.5">
                                 <div>
-                                    <span className="text-[11px] text-muted-foreground block">Planned</span>
-                                    <span className="text-lg font-semibold leading-tight block">{formatCurrency(totalPaChequing)}</span>
+                                    <span className="h-4 flex items-center text-[11px] leading-none text-muted-foreground">Planned</span>
+                                    <span className="mt-0.5 text-lg font-semibold leading-tight block tabular-nums">{formatCurrency(totalPaChequing)}</span>
                                 </div>
                                 <div>
-                                    <span className="text-[11px] text-muted-foreground inline-flex items-center gap-1">
+                                    <span className="h-4 flex items-center gap-1 text-[11px] leading-none text-muted-foreground">
                                         Remaining
                                         <RemainingItemsPopover
                                             title="Remaining PA (Chequing)"
@@ -770,7 +754,7 @@ export default function BudgetPage() {
                                         />
                                     </span>
                                     <span className={cn(
-                                        'text-lg font-semibold leading-tight block',
+                                        'mt-0.5 text-lg font-semibold leading-tight block tabular-nums',
                                         remainingPAPayments <= 0.005
                                             ? 'text-emerald-600 dark:text-emerald-400'
                                             : 'text-primary'
@@ -779,14 +763,6 @@ export default function BudgetPage() {
                                     </span>
                                 </div>
                             </div>
-                            {paChequingPreviewText && (
-                                <span
-                                    className="text-[11px] text-muted-foreground block mt-1 truncate"
-                                    title={chequingPapRows.map(r => `${r.name}: ${formatCurrency(r.budgeted)}`).join('\n')}
-                                >
-                                    {chequingPapRows.length} from Monthly Budget: {paChequingPreviewText}
-                                </span>
-                            )}
                         </div>
                         <div
                             role="button"
@@ -806,11 +782,11 @@ export default function BudgetPage() {
                             <h4 className="text-sm text-muted-foreground">PA Payments (CC)</h4>
                             <div className="grid grid-cols-2 gap-2 mt-1.5">
                                 <div>
-                                    <span className="text-[11px] text-muted-foreground block">Planned</span>
-                                    <span className="text-lg font-semibold leading-tight block">{formatCurrency(totalPaCcPayments)}</span>
+                                    <span className="h-4 flex items-center text-[11px] leading-none text-muted-foreground">Planned</span>
+                                    <span className="mt-0.5 text-lg font-semibold leading-tight block tabular-nums">{formatCurrency(totalPaCcPayments)}</span>
                                 </div>
                                 <div>
-                                    <span className="text-[11px] text-muted-foreground inline-flex items-center gap-1">
+                                    <span className="h-4 flex items-center gap-1 text-[11px] leading-none text-muted-foreground">
                                         Remaining
                                         <RemainingItemsPopover
                                             title="Remaining PA (CC)"
@@ -820,7 +796,7 @@ export default function BudgetPage() {
                                         />
                                     </span>
                                     <span className={cn(
-                                        'text-lg font-semibold leading-tight block',
+                                        'mt-0.5 text-lg font-semibold leading-tight block tabular-nums',
                                         remainingPaCcPayments <= 0.005
                                             ? 'text-emerald-600 dark:text-emerald-400'
                                             : 'text-primary'
@@ -829,14 +805,6 @@ export default function BudgetPage() {
                                     </span>
                                 </div>
                             </div>
-                            {paCcPreviewText && (
-                                <span
-                                    className="text-[11px] text-muted-foreground block mt-1 truncate"
-                                    title={ccPapRows.map(r => `${r.name}: ${formatCurrency(r.budgeted)}`).join('\n')}
-                                >
-                                    {ccPapRows.length} from Monthly Budget: {paCcPreviewText}
-                                </span>
-                            )}
                         </div>
                         <div
                             role="button"
@@ -856,11 +824,11 @@ export default function BudgetPage() {
                             <h4 className="text-sm text-muted-foreground">Total Transfers</h4>
                             <div className="grid grid-cols-2 gap-2 mt-1.5">
                                 <div>
-                                    <span className="text-[11px] text-muted-foreground block">Planned</span>
-                                    <span className="text-lg font-semibold leading-tight block">{formatCurrency(totalTransfers)}</span>
+                                    <span className="h-4 flex items-center text-[11px] leading-none text-muted-foreground">Planned</span>
+                                    <span className="mt-0.5 text-lg font-semibold leading-tight block tabular-nums">{formatCurrency(totalTransfers)}</span>
                                 </div>
                                 <div>
-                                    <span className="text-[11px] text-muted-foreground inline-flex items-center gap-1">
+                                    <span className="h-4 flex items-center gap-1 text-[11px] leading-none text-muted-foreground">
                                         Remaining
                                         <RemainingItemsPopover
                                             title="Remaining Transfers"
@@ -870,7 +838,7 @@ export default function BudgetPage() {
                                         />
                                     </span>
                                     <span className={cn(
-                                        'text-lg font-semibold leading-tight block',
+                                        'mt-0.5 text-lg font-semibold leading-tight block tabular-nums',
                                         remainingTransfers <= 0.005
                                             ? 'text-emerald-600 dark:text-emerald-400'
                                             : 'text-primary'
@@ -879,11 +847,6 @@ export default function BudgetPage() {
                                     </span>
                                 </div>
                             </div>
-                            {sinkingFundsTransferAmount > 0 && (
-                                <span className="text-[11px] text-muted-foreground block mt-1">
-                                    Includes {formatCurrency(sinkingFundsTransferAmount)} Sinking Funds
-                                </span>
-                            )}
                         </div>
                         <Link
                             href="/savings"
@@ -895,12 +858,12 @@ export default function BudgetPage() {
                             </h4>
                             <div className="grid grid-cols-2 gap-2 mt-1.5">
                                 <div>
-                                    <span className="text-[11px] text-muted-foreground block">Monthly</span>
-                                    <span className="text-lg font-semibold leading-tight block">{formatCurrency(sinkingFundsMonthly)}</span>
+                                    <span className="h-4 flex items-center text-[11px] leading-none text-muted-foreground">Monthly</span>
+                                    <span className="mt-0.5 text-lg font-semibold leading-tight block tabular-nums">{formatCurrency(sinkingFundsMonthly)}</span>
                                 </div>
                                 <div>
-                                    <span className="text-[11px] text-muted-foreground block">Total Saved</span>
-                                    <span className="text-lg font-semibold leading-tight block text-primary">{formatCurrency(sinkingFundsTotalSaved)}</span>
+                                    <span className="h-4 flex items-center text-[11px] leading-none text-muted-foreground">Total Saved</span>
+                                    <span className="mt-0.5 text-lg font-semibold leading-tight block tabular-nums text-primary">{formatCurrency(sinkingFundsTotalSaved)}</span>
                                 </div>
                             </div>
                         </Link>
